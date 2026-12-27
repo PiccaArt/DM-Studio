@@ -1,16 +1,12 @@
-# Rencana Pengembangan DM Studio v5.0.2
+# Rencana Pengembangan DM Studio v5.0.3
 
-Dokumen ini menjadi panduan bertahap untuk rilis **DM Studio v5.0.2** (*PT. Diamond Inti Solusindo*). Setiap tahap tetap mengikuti aturan wajib `AGENTS.md`: satuan milimeter, non-destruktif (foto asli tidak pernah diubah), semua perubahan lewat `CommandManager` (Undo/Redo), proses berat di thread terpisah, 4 bahasa (`ID`/`EN`/`KR`/`CHN`), dukungan Tema Gelap/Terang, serta lolos `cargo fmt`, `cargo clippy`, dan `cargo test`.
+Dokumen ini menjadi panduan bertahap untuk rilis **DM Studio v5.0.3** (*PT. Diamond Inti Solusindo*). Setiap tahap tetap mengikuti aturan wajib `AGENTS.md`: satuan milimeter, non-destruktif (foto asli tidak pernah diubah), semua perubahan lewat `CommandManager` (Undo/Redo), proses berat di thread terpisah, 4 bahasa (`ID`/`EN`/`KR`/`CHN`), dukungan Tema Gelap/Terang, serta verifikasi bertahap `cargo test` sebelum pengecekan penuh (`cargo fmt`, `cargo clippy`, `cargo test`) menjelang rilis.
 
 ---
 
-## Tahap 1 — Quick Wins & Fondasi Rilis v5.0.2
-- [ ] **Jendela Auto-Maximize saat Pertama Kali Dibuka**:
-  - Tambahkan `.with_maximized(true)` pada `ViewportBuilder` di `src/main.rs` agar DM Studio langsung terbuka penuh (layar penuh rapi) saat diklik ganda, tetap dengan `min_inner_size([860.0, 560.0])` saat di-restore.
-- [ ] **Siapkan Klik Kanan di Panel Layer**:
-  - Tambahkan menu klik kanan pada setiap baris kartu Layer di `src/ui/panels.rs` (selain klik kanan di kanvas yang sudah ada) untuk akses cepat ke **Blending Options...**, Duplikat, Kunci, Urutan Layer, dan Hapus.
-- [ ] **Perbarui Nomor Versi ke `5.0.2`** (dilakukan menjelang rilis):
-  - `Cargo.toml`, `build.rs` (`VERSIONINFO`), `src/ui/about_dialog.rs`, `installer/dm_studio.iss`, dan `README.md`.
+## Tahap 1 — Fondasi Klik Kanan di Panel Layer
+- [ ] **Menu Klik Kanan pada Kartu Panel Layer (`src/ui/panels.rs`)**:
+  - Tambahkan menu klik kanan pada setiap baris kartu Layer (selain klik kanan di kanvas yang sudah ada) untuk akses cepat ke **Blending Options...**, Duplikat, Kunci/Buka Kunci, Urutan Layer (Paling Atas/Bawah), dan Hapus.
 
 ---
 
@@ -18,7 +14,7 @@ Dokumen ini menjadi panduan bertahap untuk rilis **DM Studio v5.0.2** (*PT. Diam
 Dapat dibuka lewat **Klik Kanan di Panel Layer → `Blending Options...`** maupun **Klik Kanan foto/teks di Kanvas → `Blending Options...`**, serta dapat dicari lewat **Search Box (`Ctrl+K`)**.
 
 ### Arsitektur Data (`src/core/effects.rs` — bebas `egui`, tersimpan di `.dmps`)
-Tambahkan struktur `LayerStyle` (dengan `#[serde(default)]` agar file `.dmps` lama tetap 100% kompatibel):
+Tambahkan struktur `LayerStyle` (dengan `#[serde(default)]` agar file `.dmps` v5.0.1 & v5.0.2 tetap 100% kompatibel):
 - **General / Blending**:
   - `opacity: f32` (`0.0..=1.0`, default `1.0`)
   - `blend_mode: BlendMode` (`Normal`, `Multiply`, `Screen`, `Overlay`, `Darken`, `Lighten`)
@@ -49,13 +45,13 @@ Tambahkan struktur `LayerStyle` (dengan `#[serde(default)]` agar file `.dmps` la
     - **Polaroid Klasik** (`88 × 107 mm`, jendela foto `79 × 79 mm`)
     - **Polaroid 2R / Kustom** (atur lebar bingkai atas, samping, dan dagu bawah sendiri dalam mm).
   - Pilihan warna kertas bingkai Polaroid: **Putih Klasik**, **Krem Vintage**, **Hitam Elegan**, **Pastel** (atau pilih bebas lewat Color Picker).
-  - **Caption / Teks di Dagu Polaroid** (opsional): ketik tanggal/ucapan langsung di area bawah bingkai dengan pilihan font & perataan.
+  - **Caption / Teks di Dagu Polaroid** (opsional): ketik tanggal/ucapan langsung di area bawah bingkai dengan pilihan font sistem & perataan.
 - [ ] **Integrasi ke Placeholder & Template Welcome Screen**:
   - Tambahkan template siap pakai di **Welcome Screen → Template**:
     - *Polaroid Instax Mini di A4 (9 Slot)*
     - *Polaroid Klasik di A4 (4 Slot)*
     - *Polaroid Instax Square di A4 (6 Slot)*
-  - Drag & drop foto dari File Explorer langsung ke slot Polaroid otomatis *cover-crop* proporsional dan merender bingkai Polaroid tajam di kanvas, PDF, maupun printer!
+  - Drag & drop foto dari File Explorer langsung ke slot Polaroid otomatis *cover-crop* proporsional dan merender bingkai Polaroid tajam di kanvas, PDF, maupun printer.
 
 ---
 
@@ -75,20 +71,21 @@ Tambahkan struktur `LayerStyle` (dengan `#[serde(default)]` agar file `.dmps` la
 
 ---
 
-## Tahap 5 — Integrasi Lengkap, Unit Test & Rilis `v5.0.2`
+## Tahap 5 — Integrasi Lengkap, Unit Test & Rilis `v5.0.3`
+- [ ] Perbarui nomor versi ke `5.0.3` (`Cargo.toml`, `src/ui/about_dialog.rs`, `installer/dm_studio.iss`, `README.md`, `.github/workflows/release.yml`).
 - [ ] Sinkronkan semua kunci terjemahan baru ke `lang/ID.ini`, `lang/EN.ini`, `lang/KR.ini`, dan `lang/CHN.ini`.
 - [ ] Tambahkan seluruh fitur baru ke **Global Search Box (`Ctrl+K`)** dan **Pintasan Keyboard (`src/ui/shortcuts.rs`)**.
 - [ ] Pastikan tampilan 100% rapi di **Obsidian Dark** maupun **Studio Light**.
 - [ ] Buat unit test baru untuk:
   - Kalkulasi layout & dimensi milimeter bingkai Polaroid.
-  - Serialisasi/deserialisasi `LayerStyle` (kompatibilitas mundur file `.dmps` v5.0.1).
+  - Serialisasi/deserialisasi `LayerStyle` (kompatibilitas mundur file `.dmps` v5.0.1 & v5.0.2).
   - Pemrosesan piksel efek minimalis & blending (tidak mengubah foto asli).
 - [ ] Lolos `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, dan `cargo test`.
 - [ ] Rilis otomatis lewat GitHub Actions:
   ```powershell
   git add .
-  git commit -m "Release DM Studio v5.0.2: Auto-Maximize, Blending Options, Polaroid & Minimalist Effects"
+  git commit -m "Release DM Studio v5.0.3: Blending Options, Polaroid & Minimalist Effects"
   git push origin main
-  git tag v5.0.2
-  git push origin v5.0.2
+  git tag v5.0.3
+  git push origin v5.0.3
   ```
