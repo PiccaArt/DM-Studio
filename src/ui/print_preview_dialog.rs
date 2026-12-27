@@ -751,9 +751,9 @@ impl PrintPreviewDialog {
                     let font_mm = pt_to_mm(f64::from(text_data.font_size_pt)) * placement.scale;
                     let font_px = (font_mm as f32 * pt_per_mm).max(4.0);
                     let font_id = text_font_id(
-                        text_data.font_family,
-                        text_data.bold,
-                        text_data.italic,
+                        ui.ctx(),
+                        &text_data.font_family,
+                        &text_data.font_style,
                         font_px,
                     );
                     let color = Color32::from_rgba_unmultiplied(

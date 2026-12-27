@@ -21,7 +21,7 @@ use crate::core::document::{
 };
 use crate::core::i18n::tr;
 use crate::core::image_asset::ImageAssetId;
-use crate::core::text::{TextAlign, TextLayerData, estimate_text_box_mm};
+use crate::core::text::{DEFAULT_SAMPLE_TEXT, TextAlign, TextLayerData, estimate_text_box_mm};
 use crate::core::units::{mm_to_px_f64, pt_to_mm, px_to_mm};
 use crate::ui::fonts::text_font_id;
 use crate::ui::shortcuts::ShortcutAction;
@@ -281,7 +281,7 @@ impl TextSessionState {
     #[must_use]
     pub fn new_at(x_mm: f64, y_mm: f64, style: &TextLayerData) -> Self {
         let mut data = style.clone();
-        data.content = "Teks Baru".to_owned();
+        data.content = DEFAULT_SAMPLE_TEXT.to_owned();
         Self {
             editing_layer_id: None,
             x_mm,
@@ -418,6 +418,42 @@ pub enum CanvasEvent {
     NotifyLockedLayer,
 }
 
+/// Satuan tampilan penggaris dan koordinat kursor (penyimpanan dokumen tetap dalam milimeter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RulerUnit {
+    #[default]
+    Mm,
+    Cm,
+}
+
+impl RulerUnit {
+    pub const ALL: [Self; 2] = [Self::Mm, Self::Cm];
+
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Mm => "mm",
+            Self::Cm => "cm",
+        }
+    }
+
+    #[must_use]
+    pub const fn menu_label(self) -> &'static str {
+        match self {
+            Self::Mm => "Milimeter (mm)",
+            Self::Cm => "Sentimeter (cm)",
+        }
+    }
+
+    #[must_use]
+    pub const fn mm_per_unit(self) -> f32 {
+        match self {
+            Self::Mm => 1.0,
+            Self::Cm => 10.0,
+        }
+    }
+}
+
 /// State tampilan (kamera) dan interaksi kanvas.
 #[derive(Debug, Clone)]
 pub struct CanvasView {
@@ -429,8 +465,12 @@ pub struct CanvasView {
     pub needs_fit: bool,
     /// Tampilkan garis putus-putus batas margin di atas kertas.
     pub show_margin_guides: bool,
-    /// Tampilkan penggaris milimeter di tepi atas dan kiri kanvas.
+    /// Tampilkan penggaris di tepi atas dan kiri kanvas.
     pub show_rulers: bool,
+    /// Satuan tampilan penggaris dan koordinat kursor (`mm` atau `cm`).
+    pub ruler_unit: RulerUnit,
+    /// Apakah popup pilihan satuan penggaris (`mm` / `cm`) sedang terbuka.
+    ruler_unit_menu_open: bool,
     /// Posisi kursor terakhir dalam koordinat kertas (mm), jika berada di atas kanvas.
     pub cursor_mm: Option<(f64, f64)>,
     /// Ukuran area tampilan kanvas terakhir.
@@ -459,6 +499,8 @@ impl Default for CanvasView {
             needs_fit: true,
             show_margin_guides: true,
             show_rulers: true,
+            ruler_unit: RulerUnit::Mm,
+            ruler_unit_menu_open: false,
             cursor_mm: None,
             last_view_size: Vec2::new(800.0, 600.0),
             last_canvas_rect: Rect::NOTHING,
@@ -624,7 +666,7 @@ impl CanvasView {
     ) -> CanvasEvent {
         let mut event = CanvasEvent::None;
         let full_rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(full_rect, Sense::click_and_drag());
+        ui.advance_cursor_after_rect(full_rect);
 
         let ruler_offset = if self.show_rulers {
             RULER_THICKNESS
@@ -637,6 +679,11 @@ impl CanvasView {
                 full_rect.min.y + ruler_offset,
             ),
             full_rect.max,
+        );
+        let response = ui.interact(
+            canvas_rect,
+            ui.scope_id().with("canvas_interactive_area"),
+            Sense::click_and_drag(),
         );
 
         if canvas_rect.width() > 20.0 && canvas_rect.height() > 20.0 {
@@ -1182,7 +1229,7 @@ impl CanvasView {
                     let (ew, eh) = estimate_text_box_mm(&ts.data);
                     let live_rect =
                         Self::mm_rect_to_screen(paper_rect, pt_per_mm, ts.x_mm, ts.y_mm, ew, eh);
-                    draw_text_layer(&paper_painter, live_rect, &ts.data, pt_per_mm);
+                    draw_text_layer(ui.ctx(), &paper_painter, live_rect, &ts.data, pt_per_mm);
                     continue;
                 }
 
@@ -1218,7 +1265,13 @@ impl CanvasView {
                         }
                     }
                     LayerKind::Text(text_data) => {
-                        draw_text_layer(&paper_painter, layer_screen, text_data, pt_per_mm);
+                        draw_text_layer(
+                            ui.ctx(),
+                            &paper_painter,
+                            layer_screen,
+                            text_data,
+                            pt_per_mm,
+                        );
                     }
                     LayerKind::Placeholder { preset_label } => {
                         let is_drop_target = hovered_placeholder_id == Some(layer.id);
@@ -1242,7 +1295,7 @@ impl CanvasView {
                 let (ew, eh) = estimate_text_box_mm(&ts.data);
                 let live_rect =
                     Self::mm_rect_to_screen(paper_rect, pt_per_mm, ts.x_mm, ts.y_mm, ew, eh);
-                draw_text_layer(&paper_painter, live_rect, &ts.data, pt_per_mm);
+                draw_text_layer(ui.ctx(), &paper_painter, live_rect, &ts.data, pt_per_mm);
             }
 
             // Preview Garis Potong (Crop Marks) jika aktif
@@ -2014,9 +2067,131 @@ impl CanvasView {
             }
         }
 
-        // --- 10) Gambar penggaris milimeter (atas & kiri) ---
+        // --- 10) Gambar penggaris (atas & kiri) + tombol sudut satuan mm / cm yang bisa diklik ---
         if self.show_rulers {
-            draw_rulers(&painter, full_rect, canvas_rect, paper_rect, pt_per_mm);
+            let corner_box = Rect::from_min_max(full_rect.min, canvas_rect.min);
+            let corner_resp = ui
+                .interact(
+                    corner_box,
+                    ui.scope_id().with("ruler_unit_corner_btn"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "Satuan penggaris: {} — Klik untuk ganti (mm / cm)",
+                    self.ruler_unit.short_label()
+                ));
+
+            let top_bar = Rect::from_min_max(
+                Pos2::new(canvas_rect.min.x, full_rect.min.y),
+                Pos2::new(full_rect.max.x, canvas_rect.min.y),
+            );
+            let left_bar = Rect::from_min_max(
+                Pos2::new(full_rect.min.x, canvas_rect.min.y),
+                Pos2::new(canvas_rect.min.x, full_rect.max.y),
+            );
+            let top_ruler_resp = ui.interact(
+                top_bar,
+                ui.scope_id().with("ruler_top_bar_interact"),
+                Sense::click(),
+            );
+            let left_ruler_resp = ui.interact(
+                left_bar,
+                ui.scope_id().with("ruler_left_bar_interact"),
+                Sense::click(),
+            );
+
+            if corner_resp.clicked()
+                || corner_resp.secondary_clicked()
+                || top_ruler_resp.secondary_clicked()
+                || left_ruler_resp.secondary_clicked()
+            {
+                self.ruler_unit_menu_open = !self.ruler_unit_menu_open;
+                self.context_menu = None;
+            }
+
+            draw_rulers(
+                &painter,
+                full_rect,
+                canvas_rect,
+                paper_rect,
+                pt_per_mm,
+                self.ruler_unit,
+                corner_resp.hovered(),
+                self.ruler_unit_menu_open,
+            );
+
+            if self.ruler_unit_menu_open {
+                let mut close_unit_menu = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let popup_pos = Pos2::new(corner_box.min.x + 1.0, corner_box.max.y + 2.0);
+                let popup_resp = egui::Area::new(egui::Id::unique("ruler_unit_popup_menu"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(popup_pos)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::NONE
+                            .fill(theme::bg_card())
+                            .stroke(Stroke::new(1.0, theme::border_strong()))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(4))
+                            .shadow(egui::epaint::Shadow {
+                                offset: [0, 4],
+                                blur: 12,
+                                spread: 0,
+                                color: Color32::from_black_alpha(120),
+                            })
+                            .show(ui, |ui| {
+                                ui.set_min_width(142.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for unit in RulerUnit::ALL {
+                                    let selected = self.ruler_unit == unit;
+                                    let prefix = if selected { icons::CHECK } else { "   " };
+                                    let label_color = if selected {
+                                        theme::accent_amber()
+                                    } else {
+                                        theme::text_primary()
+                                    };
+                                    let fill = if selected {
+                                        theme::accent_amber_fill()
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    let stroke = if selected {
+                                        Stroke::new(1.0, theme::accent_amber_border())
+                                    } else {
+                                        Stroke::NONE
+                                    };
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(format!(
+                                            "{prefix}  {}",
+                                            unit.menu_label()
+                                        ))
+                                        .size(11.5)
+                                        .color(label_color),
+                                    )
+                                    .fill(fill)
+                                    .stroke(stroke)
+                                    .corner_radius(egui::CornerRadius::same(5))
+                                    .min_size(Vec2::new(134.0, 24.0));
+                                    if ui.add(btn).clicked() {
+                                        self.ruler_unit = unit;
+                                        close_unit_menu = true;
+                                    }
+                                }
+                            });
+                    });
+
+                let clicked_outside = ui.input(|i| {
+                    (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+                        && i.pointer.interact_pos().is_some_and(|p| {
+                            !popup_resp.response.rect.contains(p) && !corner_box.contains(p)
+                        })
+                });
+                if close_unit_menu || clicked_outside {
+                    self.ruler_unit_menu_open = false;
+                }
+            }
+        } else {
+            self.ruler_unit_menu_open = false;
         }
 
         // --- 11) Menu Klik Kanan (Context Menu) di Kanvas ---
@@ -2248,10 +2423,16 @@ fn draw_canvas_cut_marks(
 
 /// Menggambar satu Layer Teks ke kanvas sesuai ukuran tipografi (pt -> mm -> layar),
 /// keluarga font, gaya tebal/miring, warna, dan perataan.
-fn draw_text_layer(painter: &egui::Painter, rect: Rect, text: &TextLayerData, pt_per_mm: f32) {
+fn draw_text_layer(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    text: &TextLayerData,
+    pt_per_mm: f32,
+) {
     let font_size_mm = pt_to_mm(f64::from(text.font_size_pt)) as f32;
     let font_size_screen = (font_size_mm * pt_per_mm).max(4.0);
-    let font_id = text_font_id(text.font_family, text.bold, text.italic, font_size_screen);
+    let font_id = text_font_id(ctx, &text.font_family, &text.font_style, font_size_screen);
     let color =
         Color32::from_rgba_unmultiplied(text.color[0], text.color[1], text.color[2], text.color[3]);
 
@@ -3004,31 +3185,62 @@ fn apply_handle_resize(
     (left, top, new_w, new_h)
 }
 
-/// Memilih interval angka penggaris (dalam mm) agar label tidak saling bertumpuk.
-fn choose_ruler_step_mm(pt_per_mm: f32) -> f32 {
-    let candidates = [1.0_f32, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0];
+/// Memilih interval angka penggaris (dalam satuan aktif `mm` atau `cm`) agar label tidak saling bertumpuk.
+fn choose_ruler_step(pt_per_unit: f32, unit: RulerUnit) -> f32 {
+    let candidates: &[f32] = match unit {
+        RulerUnit::Mm => &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0],
+        RulerUnit::Cm => &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0],
+    };
     let min_label_spacing_pt = 48.0;
-    for step in candidates {
-        if step * pt_per_mm >= min_label_spacing_pt {
+    for &step in candidates {
+        if step * pt_per_unit >= min_label_spacing_pt {
             return step;
         }
     }
-    500.0
+    *candidates.last().unwrap_or(&100.0)
 }
 
-/// Menggambar penggaris milimeter di pinggir atas dan kiri kanvas.
+/// Menentukan jumlah sub-pembagian garis kecil untuk setiap langkah utama penggaris.
+fn ruler_minor_divisions(step_units: f32, pt_per_unit: f32) -> usize {
+    let is_power_of_ten = (step_units - 1.0).abs() < 1e-3
+        || (step_units - 10.0).abs() < 1e-3
+        || (step_units - 100.0).abs() < 1e-3;
+    if is_power_of_ten && (step_units / 10.0) * pt_per_unit >= 5.0 {
+        10
+    } else if (step_units - 2.0).abs() < 1e-3 || (step_units - 20.0).abs() < 1e-3 {
+        4
+    } else {
+        5
+    }
+}
+
+/// Memformat angka penggaris agar rapi (`0`, `0.5`, `1`, `5`, tanpa `-0`).
+fn format_ruler_value(val: f32) -> String {
+    let clean = if val.abs() < 1e-3 { 0.0 } else { val };
+    if (clean - clean.round()).abs() < 1e-3 {
+        format!("{}", clean.round() as i32)
+    } else {
+        format!("{clean:.1}")
+    }
+}
+
+/// Menggambar penggaris (mm atau cm) di pinggir atas dan kiri kanvas beserta kotak satuan di sudut.
+#[allow(clippy::too_many_arguments)]
 fn draw_rulers(
     painter: &egui::Painter,
     full_rect: Rect,
     canvas_rect: Rect,
     paper_rect: Rect,
     pt_per_mm: f32,
+    unit: RulerUnit,
+    corner_hovered: bool,
+    menu_open: bool,
 ) {
     let ruler_bg = theme::bg_chrome();
     let ruler_border = theme::border_subtle();
     let tick_major = theme::text_secondary();
     let tick_minor = theme::text_muted();
-    let label_color = Color32::from_rgb(185, 190, 200);
+    let label_color = theme::text_secondary();
 
     let top_bar = Rect::from_min_max(
         Pos2::new(canvas_rect.min.x, full_rect.min.y),
@@ -3042,17 +3254,28 @@ fn draw_rulers(
 
     painter.rect_filled(top_bar, 0.0, ruler_bg);
     painter.rect_filled(left_bar, 0.0, ruler_bg);
-    painter.rect_filled(corner_box, 0.0, Color32::from_rgb(35, 37, 42));
 
-    let step_mm = choose_ruler_step_mm(pt_per_mm);
-    let minor_step_mm = step_mm / 5.0;
+    let corner_bg = if menu_open {
+        theme::accent_amber_fill()
+    } else if corner_hovered {
+        theme::bg_control_hover()
+    } else {
+        theme::bg_control()
+    };
+    painter.rect_filled(corner_box, 0.0, corner_bg);
 
-    let start_x_mm =
-        ((canvas_rect.min.x - paper_rect.min.x) / pt_per_mm / step_mm).floor() * step_mm;
-    let end_x_mm = ((canvas_rect.max.x - paper_rect.min.x) / pt_per_mm / step_mm).ceil() * step_mm;
-    let mut mm = start_x_mm;
-    while mm <= end_x_mm {
-        let x = paper_rect.min.x + mm * pt_per_mm;
+    let pt_per_unit = pt_per_mm * unit.mm_per_unit();
+    let step_units = choose_ruler_step(pt_per_unit, unit);
+    let minor_divs = ruler_minor_divisions(step_units, pt_per_unit);
+    let minor_step_units = step_units / minor_divs as f32;
+
+    let start_x_u =
+        ((canvas_rect.min.x - paper_rect.min.x) / pt_per_unit / step_units).floor() * step_units;
+    let end_x_u =
+        ((canvas_rect.max.x - paper_rect.min.x) / pt_per_unit / step_units).ceil() * step_units;
+    let mut u_x = start_x_u;
+    while u_x <= end_x_u + step_units * 0.01 {
+        let x = paper_rect.min.x + u_x * pt_per_unit;
         if x >= canvas_rect.min.x && x <= canvas_rect.max.x {
             painter.line_segment(
                 [
@@ -3064,34 +3287,37 @@ fn draw_rulers(
             painter.text(
                 Pos2::new(x + 3.0, top_bar.min.y + 2.0),
                 Align2::LEFT_TOP,
-                format!("{}", mm.round() as i32),
+                format_ruler_value(u_x),
                 FontId::proportional(9.5),
                 label_color,
             );
         }
-        if minor_step_mm * pt_per_mm >= 5.0 {
-            for i in 1..5 {
-                let sub_x = paper_rect.min.x + (mm + minor_step_mm * i as f32) * pt_per_mm;
+        if minor_step_units * pt_per_unit >= 4.5 {
+            for i in 1..minor_divs {
+                let sub_x = paper_rect.min.x + (u_x + minor_step_units * i as f32) * pt_per_unit;
                 if sub_x >= canvas_rect.min.x && sub_x <= canvas_rect.max.x {
+                    let is_half = minor_divs % 2 == 0 && i == minor_divs / 2;
+                    let tick_len = if is_half { 6.0 } else { 3.5 };
                     painter.line_segment(
                         [
-                            Pos2::new(sub_x, top_bar.max.y - 4.0),
+                            Pos2::new(sub_x, top_bar.max.y - tick_len),
                             Pos2::new(sub_x, top_bar.max.y),
                         ],
-                        Stroke::new(1.0, tick_minor),
+                        Stroke::new(1.0, if is_half { tick_major } else { tick_minor }),
                     );
                 }
             }
         }
-        mm += step_mm;
+        u_x += step_units;
     }
 
-    let start_y_mm =
-        ((canvas_rect.min.y - paper_rect.min.y) / pt_per_mm / step_mm).floor() * step_mm;
-    let end_y_mm = ((canvas_rect.max.y - paper_rect.min.y) / pt_per_mm / step_mm).ceil() * step_mm;
-    let mut mm_y = start_y_mm;
-    while mm_y <= end_y_mm {
-        let y = paper_rect.min.y + mm_y * pt_per_mm;
+    let start_y_u =
+        ((canvas_rect.min.y - paper_rect.min.y) / pt_per_unit / step_units).floor() * step_units;
+    let end_y_u =
+        ((canvas_rect.max.y - paper_rect.min.y) / pt_per_unit / step_units).ceil() * step_units;
+    let mut u_y = start_y_u;
+    while u_y <= end_y_u + step_units * 0.01 {
+        let y = paper_rect.min.y + u_y * pt_per_unit;
         if y >= canvas_rect.min.y && y <= canvas_rect.max.y {
             painter.line_segment(
                 [
@@ -3103,35 +3329,55 @@ fn draw_rulers(
             painter.text(
                 Pos2::new(left_bar.min.x + 2.0, y + 2.0),
                 Align2::LEFT_TOP,
-                format!("{}", mm_y.round() as i32),
+                format_ruler_value(u_y),
                 FontId::proportional(8.5),
                 label_color,
             );
         }
-        if minor_step_mm * pt_per_mm >= 5.0 {
-            for i in 1..5 {
-                let sub_y = paper_rect.min.y + (mm_y + minor_step_mm * i as f32) * pt_per_mm;
+        if minor_step_units * pt_per_unit >= 4.5 {
+            for i in 1..minor_divs {
+                let sub_y = paper_rect.min.y + (u_y + minor_step_units * i as f32) * pt_per_unit;
                 if sub_y >= canvas_rect.min.y && sub_y <= canvas_rect.max.y {
+                    let is_half = minor_divs % 2 == 0 && i == minor_divs / 2;
+                    let tick_len = if is_half { 6.0 } else { 3.5 };
                     painter.line_segment(
                         [
-                            Pos2::new(left_bar.max.x - 4.0, sub_y),
+                            Pos2::new(left_bar.max.x - tick_len, sub_y),
                             Pos2::new(left_bar.max.x, sub_y),
                         ],
-                        Stroke::new(1.0, tick_minor),
+                        Stroke::new(1.0, if is_half { tick_major } else { tick_minor }),
                     );
                 }
             }
         }
-        mm_y += step_mm;
+        u_y += step_units;
     }
 
+    let unit_text_col = if menu_open || corner_hovered {
+        theme::accent_amber()
+    } else {
+        theme::text_primary()
+    };
     painter.text(
-        corner_box.center(),
+        corner_box.center() - Vec2::new(0.5, 0.5),
         Align2::CENTER_CENTER,
-        "mm",
-        FontId::proportional(9.0),
-        label_color,
+        unit.short_label(),
+        FontId::proportional(9.5),
+        unit_text_col,
     );
+
+    // Segitiga kecil di pojok kanan-bawah kotak satuan sebagai penanda bisa diklik
+    let tri_color = if menu_open || corner_hovered {
+        theme::accent_amber()
+    } else {
+        theme::text_muted()
+    };
+    let br = corner_box.right_bottom() - Vec2::new(2.0, 2.0);
+    painter.add(egui::Shape::convex_polygon(
+        vec![br, Pos2::new(br.x - 4.0, br.y), Pos2::new(br.x, br.y - 4.0)],
+        tri_color,
+        Stroke::NONE,
+    ));
 
     painter.line_segment(
         [
@@ -3391,5 +3637,22 @@ fn draw_placeholder_slot(
             FontId::proportional(9.5),
             text_col,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skala_dan_format_penggaris_mm_dan_cm_akurat() {
+        assert_eq!(RulerUnit::Mm.mm_per_unit(), 1.0);
+        assert_eq!(RulerUnit::Cm.mm_per_unit(), 10.0);
+        assert_eq!(format_ruler_value(-0.0001), "0");
+        assert_eq!(format_ruler_value(10.0), "10");
+        assert_eq!(format_ruler_value(1.5), "1.5");
+        assert_eq!(choose_ruler_step(2.0, RulerUnit::Mm), 50.0);
+        assert_eq!(choose_ruler_step(20.0, RulerUnit::Cm), 5.0);
+        assert_eq!(choose_ruler_step(60.0, RulerUnit::Cm), 1.0);
     }
 }

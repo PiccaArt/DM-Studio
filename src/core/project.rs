@@ -612,7 +612,7 @@ mod tests {
     use crate::core::crop::CropRect;
     use crate::core::document::{CutMarksStyle, MarginsMm, Orientation, PaperPreset};
     use crate::core::image_asset::LoadedImageData;
-    use crate::core::text::{TextAlign, TextFontFamily, TextLayerData};
+    use crate::core::text::{TextAlign, TextLayerData};
 
     #[test]
     fn simpan_dan_buka_proyek_menjaga_foto_tempelan_crop_warna_teks_dan_garis_potong() {
@@ -695,7 +695,8 @@ mod tests {
         // Tambahkan layer teks
         let teks = TextLayerData {
             content: "Studio DM\n2026".to_owned(),
-            font_family: TextFontFamily::TimesNewRoman,
+            font_family: "Times New Roman".to_owned(),
+            font_style: "Bold Italic".to_owned(),
             font_size_pt: 28.0,
             bold: true,
             italic: true,

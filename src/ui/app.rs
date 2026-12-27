@@ -42,6 +42,7 @@ use crate::ui::canvas::{
     FreeTransformState, TextSessionState, TextureCacheKey, effective_layer_color,
     os_cursor_in_viewport,
 };
+use crate::ui::color_histogram_panel::{ColorHistogramEvent, ColorHistogramPanelState};
 use crate::ui::color_picker_dialog::{ColorPickerDialog, ColorPickerResult};
 use crate::ui::export_pdf_dialog::{ExportPdfDialog, ExportPdfDialogResult};
 use crate::ui::fonts::setup_fonts;
@@ -49,14 +50,16 @@ use crate::ui::new_document_dialog::{
     DocumentDialogMode, NewDocumentDialog, NewDocumentDialogResult,
 };
 use crate::ui::panels::{
-    MenuBarContext, PanelEvent, show_document_box_contents, show_layer_box_contents, show_menu_bar,
-    show_status_bar,
+    LayerDragState, MenuBarContext, PanelEvent, show_document_box_contents,
+    show_layer_box_contents, show_menu_bar, show_status_bar,
 };
 use crate::ui::placeholder_dialog::{PlaceholderDialog, PlaceholderDialogResult};
 use crate::ui::print_preview_dialog::{PrintPreviewDialog, PrintPreviewResult};
 use crate::ui::search_palette::{GlobalSearchBox, SearchContext};
 use crate::ui::shortcuts::{ShortcutAction, ShortcutTracker, is_space_pan_held};
-use crate::ui::tab_bar::{QuickBarState, TabBarEvent, TabHeaderInfo, show_tab_bar};
+use crate::ui::tab_bar::{
+    QuickBarState, TabBarEvent, TabHeaderInfo, show_document_tabs_strip, show_top_toolbar,
+};
 use crate::ui::theme;
 use crate::ui::theme_transition::ThemeTransition;
 use crate::ui::tool_options_bar::show_tool_options_bar;
@@ -91,6 +94,7 @@ struct DocumentTab {
     current_project_path: Option<PathBuf>,
     textures: HashMap<TextureCacheKey, TextureHandle>,
     rename_draft: Option<(LayerId, String)>,
+    layer_drag: Option<LayerDragState>,
     paste_counter: usize,
 }
 
@@ -116,6 +120,7 @@ impl DocumentTab {
             current_project_path: project_path,
             textures: HashMap::new(),
             rename_draft: None,
+            layer_drag: None,
             paste_counter: 1,
         }
     }
@@ -342,6 +347,7 @@ pub struct DmStudioApp {
     auto_layout_dialog: AutoLayoutDialog,
     placeholder_dialog: PlaceholderDialog,
     color_picker_dialog: ColorPickerDialog,
+    color_histogram_panel: ColorHistogramPanelState,
     about_dialog: AboutDialog,
     export_pdf_dialog: ExportPdfDialog,
     print_preview_dialog: PrintPreviewDialog,
@@ -349,6 +355,7 @@ pub struct DmStudioApp {
     search_box: GlobalSearchBox,
     theme_transition: ThemeTransition,
     last_theme_btn_center: Pos2,
+    is_fullscreen: bool,
     recent_store: RecentStore,
     show_welcome: bool,
     workspace: WorkspaceLayout,
@@ -421,6 +428,7 @@ impl DmStudioApp {
             auto_layout_dialog: AutoLayoutDialog::default(),
             placeholder_dialog: PlaceholderDialog::default(),
             color_picker_dialog: ColorPickerDialog::default(),
+            color_histogram_panel: ColorHistogramPanelState::default(),
             about_dialog: AboutDialog::default(),
             export_pdf_dialog: ExportPdfDialog::default(),
             print_preview_dialog: PrintPreviewDialog::default(),
@@ -428,6 +436,7 @@ impl DmStudioApp {
             search_box: GlobalSearchBox::default(),
             theme_transition: ThemeTransition::default(),
             last_theme_btn_center: Pos2::new(1020.0, 46.0),
+            is_fullscreen: false,
             recent_store,
             show_welcome,
             workspace: WorkspaceLayout::default(),
@@ -2271,6 +2280,9 @@ impl DmStudioApp {
             ShortcutAction::ToggleTheme => {
                 self.trigger_theme_toggle(self.last_theme_btn_center, ctx);
             }
+            ShortcutAction::ToggleFullscreen => {
+                self.toggle_fullscreen(ctx);
+            }
             ShortcutAction::ExportPdf => self.open_export_pdf_dialog(),
             ShortcutAction::Print => self.open_print_preview_dialog(),
         }
@@ -2488,6 +2500,18 @@ impl DmStudioApp {
                     None,
                 );
             }
+            PanelEvent::ReorderLayers {
+                layer_ids,
+                insert_index,
+            } => {
+                self.execute_command(
+                    DocumentCommand::ReorderLayers {
+                        layer_ids,
+                        insert_index,
+                    },
+                    None,
+                );
+            }
             PanelEvent::TransformLayer {
                 layer_id,
                 x_mm,
@@ -2572,6 +2596,9 @@ impl DmStudioApp {
             PanelEvent::SetLanguage(lang) => self.switch_language(lang),
             PanelEvent::ToggleTheme => {
                 self.trigger_theme_toggle(self.last_theme_btn_center, ctx);
+            }
+            PanelEvent::ToggleFullscreen => {
+                self.toggle_fullscreen(ctx);
             }
             PanelEvent::OpenAboutDialog => {
                 self.about_dialog.show_dialog();
@@ -2680,6 +2707,32 @@ impl DmStudioApp {
                 );
                 self.handle_toolbar_event(ev, ctx);
             }
+            PanelId::ColorHistogram => {
+                let ev = if let Some(tab) = self.tabs.get(self.active_tab) {
+                    self.color_histogram_panel.show(
+                        ui,
+                        Some(&tab.document),
+                        &tab.selected_layers,
+                        tab.color_session.as_ref(),
+                    )
+                } else {
+                    self.color_histogram_panel.show(ui, None, &[], None)
+                };
+                match ev {
+                    ColorHistogramEvent::None => {}
+                    ColorHistogramEvent::ColorChanged(rgba) => {
+                        self.default_text_style.color = rgba;
+                        if let Some(tab) = self.active_tab_mut()
+                            && let Some(ts) = tab.text_session.as_mut()
+                        {
+                            ts.data.color = rgba;
+                        }
+                    }
+                    ColorHistogramEvent::OpenFullColorPicker(rgba) => {
+                        self.color_picker_dialog.open_for(rgba);
+                    }
+                }
+            }
             PanelId::DocumentBox => {
                 let ev = if let Some(tab) = self.tabs.get(self.active_tab) {
                     show_document_box_contents(ui, Some(&tab.document))
@@ -2691,6 +2744,7 @@ impl DmStudioApp {
             PanelId::LayerBox => {
                 let empty_tex = HashMap::new();
                 let mut dummy_rename = None;
+                let mut dummy_drag = None;
                 let ev = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     show_layer_box_contents(
                         ui,
@@ -2699,9 +2753,18 @@ impl DmStudioApp {
                         &tab.selected_layers,
                         tab.color_session.as_ref(),
                         &mut tab.rename_draft,
+                        &mut tab.layer_drag,
                     )
                 } else {
-                    show_layer_box_contents(ui, None, &empty_tex, &[], None, &mut dummy_rename)
+                    show_layer_box_contents(
+                        ui,
+                        None,
+                        &empty_tex,
+                        &[],
+                        None,
+                        &mut dummy_rename,
+                        &mut dummy_drag,
+                    )
                 };
                 self.handle_panel_event(ev, ctx);
             }
@@ -2720,6 +2783,7 @@ impl DmStudioApp {
         let docked_list = self.workspace.docked_panels(side);
         let toolbox_only = self.workspace.is_toolbox_only_side(side);
         let total_panels = docked_list.len();
+        let column_bottom = ui.max_rect().max.y;
 
         // Cari indeks panel terakhir yang tidak sedang dilipat agar bisa mengisi sisa tinggi kolom.
         let last_expanded_idx = docked_list
@@ -2751,13 +2815,16 @@ impl DmStudioApp {
                     );
 
                     if !collapsed {
-                        // Hitung sisa tinggi TEPAT SETELAH header dirender agar footer kartu
-                        // tidak pernah terpotong oleh status bar di bawah.
-                        let remaining_h = ui.available_height().max(56.0);
+                        // Hitung sisa tinggi TEPAT terhadap batas bawah kolom agar kartu dan
+                        // garis pemisah resize panel tidak pernah meluber melewati footer/status bar.
+                        let remaining_h = (column_bottom - ui.cursor().min.y).max(0.0);
+                        let below_collapsed_reserve =
+                            (total_panels.saturating_sub(idx + 1)) as f32 * 38.0;
                         let target_body_h = if total_panels == 1 || is_last_expanded {
-                            (remaining_h - 14.0).max(52.0)
+                            (remaining_h - below_collapsed_reserve - 12.0).max(52.0)
                         } else {
                             match panel_id {
+                                PanelId::ColorHistogram => (remaining_h - 14.0).clamp(150.0, 178.0),
                                 PanelId::DocumentBox => (remaining_h - 14.0).clamp(80.0, 145.0),
                                 PanelId::Toolbox => (remaining_h - 14.0).clamp(60.0, 135.0),
                                 PanelId::LayerBox => ((remaining_h - 14.0) * 0.55).max(150.0),
@@ -2959,6 +3026,11 @@ impl eframe::App for DmStudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        // Sinkronkan status layar penuh dari sistem operasi (jika tersedia)
+        if let Some(os_fs) = ctx.input(|i| i.viewport().fullscreen) {
+            self.is_fullscreen = os_fs;
+        }
+
         // Terima tangkapan layar tema lama (jika sedang transisi mengelupas) & aktifkan tema baru
         if let Some(new_mode) = self.theme_transition.poll_and_apply(&ctx) {
             self.recent_store.theme_mode = new_mode;
@@ -3055,7 +3127,7 @@ impl eframe::App for DmStudioApp {
             });
         self.handle_panel_event(menu_event, &ctx);
 
-        // 2) Bar Gabungan Ikon Aksi Cepat + Tab Dokumen + Tombol Tema + Search Box Pill
+        // 2) Bar Toolbar Utama (Kiri: Ikon Aksi Cepat; Kanan: Fullscreen, Tema, Search Pill)
         let tab_headers: Vec<TabHeaderInfo> = self
             .tabs
             .iter()
@@ -3067,6 +3139,7 @@ impl eframe::App for DmStudioApp {
             .collect();
         let quick_state = QuickBarState {
             welcome_active: self.show_welcome,
+            is_fullscreen: self.is_fullscreen,
             has_document: !self.tabs.is_empty(),
             has_layers: self
                 .active_tab_ref()
@@ -3090,86 +3163,53 @@ impl eframe::App for DmStudioApp {
                     }),
             )
             .show(ui, |ui| {
-                tab_bar_event = show_tab_bar(
+                tab_bar_event = show_top_toolbar(
                     ui,
                     quick_state,
-                    &tab_headers,
-                    self.active_tab,
                     &mut self.search_box,
                     search_ctx,
                     &mut self.last_theme_btn_center,
                 );
             });
-        match tab_bar_event {
-            TabBarEvent::None => {}
-            TabBarEvent::ToggleWelcome => {
-                self.show_welcome = !self.show_welcome;
-                if self.show_welcome {
-                    self.recent_store.refresh_metadata();
-                }
-            }
-            TabBarEvent::SwitchTo(idx) => self.switch_to_tab(idx),
-            TabBarEvent::CloseTab(idx) => self.request_close_tab_index(idx),
-            TabBarEvent::NewTab => self.open_new_document_dialog(),
-            TabBarEvent::OpenProject => self.open_project_file_picker(&ctx),
-            TabBarEvent::SaveProject => self.trigger_save_active_tab(false, &ctx),
-            TabBarEvent::DocumentSettings => self.open_document_settings_dialog(),
-            TabBarEvent::Undo => self.handle_shortcut_action(ShortcutAction::Undo, &ctx),
-            TabBarEvent::Redo => self.handle_shortcut_action(ShortcutAction::Redo, &ctx),
-            TabBarEvent::ZoomIn => self.handle_shortcut_action(ShortcutAction::ZoomIn, &ctx),
-            TabBarEvent::ZoomOut => self.handle_shortcut_action(ShortcutAction::ZoomOut, &ctx),
-            TabBarEvent::ZoomFit => self.handle_shortcut_action(ShortcutAction::ZoomFit, &ctx),
-            TabBarEvent::AutoLayout => self.open_auto_layout_dialog(),
-            TabBarEvent::ExportPdf => self.open_export_pdf_dialog(),
-            TabBarEvent::PrintPreview => self.open_print_preview_dialog(),
-            TabBarEvent::ToggleTheme { origin } => self.trigger_theme_toggle(origin, &ctx),
-            TabBarEvent::SearchAction(panel_ev) => self.handle_panel_event(panel_ev, &ctx),
-        }
+        self.handle_tab_bar_event(tab_bar_event, &ctx);
 
-        // 3) Bar Opsi Alat Modular (kartu pil gelap membulat dengan badge alat warna emas)
+        // 3) Bar Opsi Alat Modular (Smart Hybrid: tampil stabil saat di kanvas, sembunyi saat Welcome/kosong)
+        let show_options_bar = !self.show_welcome && !self.tabs.is_empty();
         let mut options_event = PanelEvent::None;
-        egui::Panel::top("tool_options_bar")
-            .exact_size(42.0)
-            .frame(
-                egui::Frame::side_top_panel(ui.style())
-                    .fill(theme::bg_canvas())
-                    .inner_margin(egui::Margin::symmetric(8, 4)),
-            )
-            .show(ui, |ui| {
-                egui::Frame::NONE
-                    .fill(theme::bg_card())
-                    .stroke(Stroke::new(1.0, theme::border_subtle()))
-                    .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-                    .inner_margin(egui::Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                            options_event = show_tool_options_bar(
-                                ui,
-                                &tab.document,
-                                &tab.canvas,
-                                self.active_tool,
-                                &tab.selected_layers,
-                                &mut tab.free_transform,
-                                &mut tab.crop_session,
-                                &mut tab.color_session,
-                                &mut tab.text_session,
-                                &mut self.default_text_style,
-                            );
-                        } else {
-                            ui.horizontal_centered(|ui| {
-                                theme::draw_tool_badge(ui, "DM STUDIO");
-                                ui.separator();
-                                ui.label(
-                                    RichText::new(tr("opt.no_doc_hint"))
-                                        .small()
-                                        .color(theme::text_secondary()),
+        if show_options_bar {
+            egui::Panel::top("tool_options_bar")
+                .exact_size(38.0)
+                .frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .fill(theme::bg_canvas())
+                        .inner_margin(egui::Margin::symmetric(8, 3)),
+                )
+                .show(ui, |ui| {
+                    egui::Frame::NONE
+                        .fill(theme::bg_card())
+                        .stroke(Stroke::new(1.0, theme::border_subtle()))
+                        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                options_event = show_tool_options_bar(
+                                    ui,
+                                    &tab.document,
+                                    &tab.canvas,
+                                    self.active_tool,
+                                    &tab.selected_layers,
+                                    &mut tab.free_transform,
+                                    &mut tab.crop_session,
+                                    &mut tab.color_session,
+                                    &mut tab.text_session,
+                                    &mut self.default_text_style,
                                 );
-                            });
-                        }
-                    });
-            });
-        self.handle_panel_event(options_event, &ctx);
+                            }
+                        });
+                });
+            self.handle_panel_event(options_event, &ctx);
+        }
 
         // Jika slider warna baru saja diubah di Bar Opsi Alat, sinkronkan tekstur segera!
         if let Some(tab) = self.active_tab_mut()
@@ -3178,14 +3218,15 @@ impl eframe::App for DmStudioApp {
             tab.sync_textures(&ctx);
         }
 
-        // 4) Status Bar Bawah
+        // 4) Status Bar Bawah (Footer diperbesar agar lebih lega dan terbaca jelas)
+        const STATUS_BAR_HEIGHT: f32 = 30.0;
         egui::Panel::bottom("bottom_status_bar")
-            .exact_size(24.0)
+            .exact_size(STATUS_BAR_HEIGHT)
             .frame(
                 egui::Frame::side_top_panel(ui.style())
                     .fill(theme::bg_chrome())
                     .stroke(Stroke::new(1.0, theme::border_subtle()))
-                    .inner_margin(egui::Margin::symmetric(8, 2)),
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ui, |ui| {
                 let active_tab = self.active_tab_ref();
@@ -3213,7 +3254,7 @@ impl eframe::App for DmStudioApp {
             egui::Pos2::new(screen_rect.min.x, screen_rect.min.y + 92.0),
             egui::Pos2::new(
                 screen_rect.max.x,
-                (screen_rect.max.y - 24.0).max(screen_rect.min.y + 180.0),
+                (screen_rect.max.y - STATUS_BAR_HEIGHT).max(screen_rect.min.y + 180.0),
             ),
         );
 
@@ -3239,7 +3280,7 @@ impl eframe::App for DmStudioApp {
                 left_panel = left_panel
                     .resizable(true)
                     .default_size(285.0)
-                    .min_size(245.0)
+                    .min_size(220.0)
                     .max_size(400.0);
             }
             left_panel.show(ui, |ui| {
@@ -3275,7 +3316,7 @@ impl eframe::App for DmStudioApp {
                 right_panel = right_panel
                     .resizable(true)
                     .default_size(285.0)
-                    .min_size(245.0)
+                    .min_size(220.0)
                     .max_size(400.0);
             }
             right_panel.show(ui, |ui| {
@@ -3289,13 +3330,26 @@ impl eframe::App for DmStudioApp {
             });
         }
 
-        // 7) Area Kanvas Tengah (Welcome Screen ala CorelDRAW, Kanvas Dokumen, atau Ruang Kosong Minimal)
+        // 7) Area Kanvas Tengah: Strip Tab Dokumen (gaya Photoshop di atas kanvas) + Welcome/Kanvas
         let mut canvas_event = CanvasEvent::None;
         let mut welcome_event = WelcomeEvent::None;
+        let mut strip_tab_event = TabBarEvent::None;
         let has_open_tabs = !self.tabs.is_empty();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+
+                // Strip Tab Dokumen tepat di atas kanvas (hanya muncul jika ada dokumen terbuka)
+                if has_open_tabs {
+                    strip_tab_event = show_document_tabs_strip(
+                        ui,
+                        &tab_headers,
+                        self.active_tab,
+                        self.show_welcome,
+                    );
+                }
+
                 if self.show_welcome {
                     welcome_event = self.welcome_screen.show(
                         ui,
@@ -3331,6 +3385,7 @@ impl eframe::App for DmStudioApp {
                     });
                 }
             });
+        self.handle_tab_bar_event(strip_tab_event, &ctx);
 
         // 7b) Kotak Panel Melayang (Undocked) & Sorotan Zona Dock saat menyeret titik ⋮⋮
         self.render_floating_panels(&ctx, temp_pan_active, workspace_rect);
@@ -3374,6 +3429,7 @@ impl eframe::App for DmStudioApp {
                 self.set_info("Tata letak ruang kerja dikembalikan ke standar.");
             }
             WelcomeEvent::FocusCanvasWorkspace => {
+                self.workspace.state_mut(PanelId::ColorHistogram).visible = false;
                 self.workspace.state_mut(PanelId::DocumentBox).visible = false;
                 self.workspace.state_mut(PanelId::LayerBox).visible = false;
                 self.set_info("Mode Fokus Kanvas aktif (panel kanan disembunyikan).");
@@ -3751,6 +3807,7 @@ impl eframe::App for DmStudioApp {
             | ColorPickerResult::Confirmed(rgba)
             | ColorPickerResult::Cancelled(rgba) => {
                 self.default_text_style.color = rgba;
+                self.color_histogram_panel.set_foreground(rgba);
                 if let Some(tab) = self.active_tab_mut()
                     && let Some(ts) = tab.text_session.as_mut()
                 {
@@ -3771,12 +3828,47 @@ impl eframe::App for DmStudioApp {
 }
 
 impl DmStudioApp {
+    fn handle_tab_bar_event(&mut self, tab_bar_event: TabBarEvent, ctx: &egui::Context) {
+        match tab_bar_event {
+            TabBarEvent::None => {}
+            TabBarEvent::ToggleWelcome => {
+                self.show_welcome = !self.show_welcome;
+                if self.show_welcome {
+                    self.recent_store.refresh_metadata();
+                }
+            }
+            TabBarEvent::SwitchTo(idx) => self.switch_to_tab(idx),
+            TabBarEvent::CloseTab(idx) => self.request_close_tab_index(idx),
+            TabBarEvent::NewTab => self.open_new_document_dialog(),
+            TabBarEvent::OpenProject => self.open_project_file_picker(ctx),
+            TabBarEvent::SaveProject => self.trigger_save_active_tab(false, ctx),
+            TabBarEvent::DocumentSettings => self.open_document_settings_dialog(),
+            TabBarEvent::Undo => self.handle_shortcut_action(ShortcutAction::Undo, ctx),
+            TabBarEvent::Redo => self.handle_shortcut_action(ShortcutAction::Redo, ctx),
+            TabBarEvent::ZoomIn => self.handle_shortcut_action(ShortcutAction::ZoomIn, ctx),
+            TabBarEvent::ZoomOut => self.handle_shortcut_action(ShortcutAction::ZoomOut, ctx),
+            TabBarEvent::ZoomFit => self.handle_shortcut_action(ShortcutAction::ZoomFit, ctx),
+            TabBarEvent::AutoLayout => self.open_auto_layout_dialog(),
+            TabBarEvent::ExportPdf => self.open_export_pdf_dialog(),
+            TabBarEvent::PrintPreview => self.open_print_preview_dialog(),
+            TabBarEvent::ToggleTheme { origin } => self.trigger_theme_toggle(origin, ctx),
+            TabBarEvent::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            TabBarEvent::SearchAction(panel_ev) => self.handle_panel_event(panel_ev, ctx),
+        }
+    }
+
     fn trigger_theme_toggle(&mut self, origin: Pos2, ctx: &egui::Context) {
         if self.theme_transition.is_active() {
             return;
         }
         let target = theme::current_theme_mode().toggled();
         self.theme_transition.start(ctx, origin, target);
+    }
+
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        let next = !self.is_fullscreen;
+        self.is_fullscreen = next;
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(next));
     }
 
     fn build_search_context(&self) -> SearchContext {

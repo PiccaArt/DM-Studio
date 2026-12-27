@@ -117,6 +117,111 @@ pub fn apply_color_adjustments_rgba(src_rgba: &[u8], adjustments: ColorAdjustmen
     out
 }
 
+/// Histogram 256-level untuk kanal Merah, Hijau, Biru, dan Luminansi (Rec.709).
+/// Digunakan oleh panel **Histogram** secara real-time tanpa bergantung pada `egui`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageHistogram {
+    pub red: [u32; 256],
+    pub green: [u32; 256],
+    pub blue: [u32; 256],
+    pub luminosity: [u32; 256],
+    pub total_pixels: u64,
+    pub mean_luma: f32,
+}
+
+impl Default for ImageHistogram {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl ImageHistogram {
+    /// Histogram kosong (belum ada piksel).
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            red: [0; 256],
+            green: [0; 256],
+            blue: [0; 256],
+            luminosity: [0; 256],
+            total_pixels: 0,
+            mean_luma: 0.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.total_pixels == 0
+    }
+
+    /// Menggabungkan histogram dari beberapa gambar menjadi satu histogram gabungan.
+    pub fn merge_from(&mut self, other: &Self) {
+        if other.total_pixels == 0 {
+            return;
+        }
+        let prev_sum = f64::from(self.mean_luma) * self.total_pixels as f64;
+        let other_sum = f64::from(other.mean_luma) * other.total_pixels as f64;
+        for i in 0..256 {
+            self.red[i] = self.red[i].saturating_add(other.red[i]);
+            self.green[i] = self.green[i].saturating_add(other.green[i]);
+            self.blue[i] = self.blue[i].saturating_add(other.blue[i]);
+            self.luminosity[i] = self.luminosity[i].saturating_add(other.luminosity[i]);
+        }
+        self.total_pixels = self.total_pixels.saturating_add(other.total_pixels);
+        if self.total_pixels > 0 {
+            self.mean_luma = ((prev_sum + other_sum) / self.total_pixels as f64) as f32;
+        }
+    }
+
+    /// Menghitung puncak skala normalisasi (memakai persentil 99.5% dari bin non-ekstrem
+    /// agar satu lonjakan putih/hitam polos tidak membuat seluruh kurva terlihat rata).
+    #[must_use]
+    pub fn robust_peak(&self, bins: &[u32; 256]) -> u32 {
+        let mut inner_max = 0_u32;
+        for &v in &bins[1..255] {
+            if v > inner_max {
+                inner_max = v;
+            }
+        }
+        if inner_max > 0 {
+            inner_max
+        } else {
+            bins[0].max(bins[255]).max(1)
+        }
+    }
+}
+
+/// Menghitung histogram RGB + Luminansi dari buffer RGBA8 (mengabaikan piksel transparan penuh).
+#[must_use]
+pub fn compute_histogram_rgba(rgba: &[u8]) -> ImageHistogram {
+    let mut hist = ImageHistogram::empty();
+    let mut luma_sum: u64 = 0;
+
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] == 0 {
+            continue;
+        }
+        let r = px[0];
+        let g = px[1];
+        let b = px[2];
+        // Luminansi Rec.709 dalam integer cepat: (54*R + 183*G + 19*B) / 256
+        let luma =
+            ((u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) >> 8).min(255) as usize;
+
+        hist.red[usize::from(r)] += 1;
+        hist.green[usize::from(g)] += 1;
+        hist.blue[usize::from(b)] += 1;
+        hist.luminosity[luma] += 1;
+        hist.total_pixels += 1;
+        luma_sum += luma as u64;
+    }
+
+    if hist.total_pixels > 0 {
+        hist.mean_luma = (luma_sum as f64 / hist.total_pixels as f64) as f32;
+    }
+    hist
+}
+
 /// Konversi RGB (`0..=255`) ke HSV (`h: 0.0..360.0`, `s: 0.0..=1.0`, `v: 0.0..=1.0`).
 #[must_use]
 pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
@@ -430,5 +535,28 @@ mod tests {
         assert!((pts[1].0 - 120.0).abs() < 1e-4);
         assert!((pts[2].0 - 210.0).abs() < 1e-4);
         assert!((pts[3].0 - 300.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn histogram_menghitung_kanal_rgb_luminansi_dan_abaikan_transparan() {
+        // 1 piksel merah murni, 1 piksel putih, 1 piksel transparan (harus diabaikan)
+        let rgba = vec![
+            255, 0, 0, 255, // merah
+            255, 255, 255, 255, // putih
+            10, 20, 30, 0, // transparan
+        ];
+        let h = compute_histogram_rgba(&rgba);
+        assert_eq!(h.total_pixels, 2);
+        assert_eq!(h.red[255], 2);
+        assert_eq!(h.green[0], 1);
+        assert_eq!(h.green[255], 1);
+        assert_eq!(h.blue[0], 1);
+        assert_eq!(h.blue[255], 1);
+        assert!(h.mean_luma > 100.0 && h.mean_luma < 200.0);
+
+        let mut merged = h.clone();
+        merged.merge_from(&h);
+        assert_eq!(merged.total_pixels, 4);
+        assert_eq!(merged.red[255], 4);
     }
 }

@@ -11,7 +11,7 @@
     <a href="https://github.com/PiccaArt/DM-Studio/stargazers"><img src="https://img.shields.io/github/stars/PiccaArt/DM-Studio?style=flat&logo=github&label=Stars&color=2b7de9" alt="Stars" /></a>
     <a href="https://github.com/PiccaArt/DM-Studio/releases"><img src="https://img.shields.io/github/downloads/PiccaArt/DM-Studio/total?style=flat&logo=github&label=Downloads&color=3fb950" alt="Downloads" /></a>
     <a href="https://github.com/PiccaArt/DM-Studio/network/members"><img src="https://img.shields.io/github/forks/PiccaArt/DM-Studio?style=flat&logo=github&label=Forks&color=2b7de9" alt="Forks" /></a>
-    <a href="https://github.com/PiccaArt/DM-Studio/releases/latest"><img src="https://img.shields.io/badge/Version-v5.0.1-e5a43b?style=flat" alt="Version" /></a>
+    <a href="https://github.com/PiccaArt/DM-Studio/releases/latest"><img src="https://img.shields.io/badge/Version-v5.0.2-e5a43b?style=flat" alt="Version" /></a>
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=flat&logo=windows" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/Rust-native-d35400?style=flat&logo=rust" alt="Rust Native" />
   </p>
@@ -89,8 +89,8 @@
 
 Go to the [**Releases**](https://github.com/PiccaArt/DM-Studio/releases/latest) page and choose your preferred package:
 
-1. **Windows Installer (`DM-Studio-v5.0.1-Setup-x64.exe`)** — Standard *Next → Next → Finish* setup with Start Menu, optional Desktop shortcut, and automatic `.dmps` file association.
-2. **Portable (`DM-Studio-v5.0.1-Portable-x64.zip`)** — Extract anywhere and double-click **`DM Studio.exe`** (no installation, no console window).
+1. **Windows Installer (`DM-Studio-v5.0.2-Setup-x64.exe`)** — Standard *Next → Next → Finish* setup with Start Menu, optional Desktop shortcut, and automatic `.dmps` file association.
+2. **Portable (`DM-Studio-v5.0.2-Portable-x64.zip`)** — Extract anywhere and double-click **`DM Studio.exe`** (no installation, no console window).
 
 ---
 
@@ -109,13 +109,13 @@ cargo test
 .\scripts\build-release.ps1
 ```
 
-> If **Inno Setup 6** (`iscc.exe`) is installed locally, `.\scripts\build-release.ps1` automatically builds `dist\DM-Studio-v5.0.1-Setup-x64.exe` as well. Pushing a version tag (e.g. `git tag v5.0.1 && git push origin v5.0.1`) automatically triggers **GitHub Actions** to build and publish both the Installer and Portable ZIP to Releases.
+> If **Inno Setup 6** (`iscc.exe`) is installed locally, `.\scripts\build-release.ps1` automatically builds `dist\DM-Studio-v5.0.2-Setup-x64.exe` as well. Pushing a version tag (e.g. `git tag v5.0.2 && git push origin v5.0.2`) automatically triggers **GitHub Actions** to build and publish both the Installer and Portable ZIP to Releases.
 
 ---
 
 ## Developer
 
-- **Application**: DM Studio `v5.0.1`
+- **Application**: DM Studio `v5.0.2`
 - **Developer**: PT. Diamond Inti Solusindo — Semarang, Jawa Tengah, Indonesia
 - **Copyright**: © 2025 - 2026 PT. Diamond Inti Solusindo
 - **Technology**: Rust Native (`eframe`/`egui`) + Antigravity IDE Colab

@@ -1,4 +1,4 @@
-//! Dialog modal "Tentang DM Studio" (v5.0.1) beserta informasi pengembang,
+//! Dialog modal "Tentang DM Studio" (v5.0.2) beserta informasi pengembang,
 //! hak cipta, teknologi, dan lisensi ikon.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Stroke, TextureHandle, Vec2};
@@ -72,7 +72,7 @@ impl AboutDialog {
                                     .strong()
                                     .color(theme::text_primary()),
                             );
-                            theme::draw_tool_badge(ui, "v5.0.1");
+                            theme::draw_tool_badge(ui, "v5.0.2");
                         });
                         ui.label(
                             RichText::new(tr("about.subtitle"))
@@ -101,7 +101,7 @@ impl AboutDialog {
                             .num_columns(2)
                             .spacing([14.0, 8.0])
                             .show(ui, |ui| {
-                                info_row(ui, &tr("about.version"), "v5.0.1");
+                                info_row(ui, &tr("about.version"), "v5.0.2");
                                 info_row(
                                     ui,
                                     &tr("about.developer"),

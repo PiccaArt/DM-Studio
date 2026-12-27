@@ -60,6 +60,7 @@ pub enum ShortcutAction {
     ResetWorkspace,
     GlobalSearch,
     ToggleTheme,
+    ToggleFullscreen,
 
     // Konfirmasi / Batal
     Confirm,
@@ -120,6 +121,7 @@ impl ShortcutAction {
             Self::ResetWorkspace => "Ctrl+Shift+0",
             Self::GlobalSearch => "Ctrl+K",
             Self::ToggleTheme => "Ctrl+Shift+L",
+            Self::ToggleFullscreen => "F11",
             Self::Confirm => "Enter",
             Self::Cancel => "Esc",
         }
@@ -211,6 +213,9 @@ impl ShortcutTracker {
             }
             if input.consume_key(Modifiers::COMMAND, Key::K) {
                 actions.push(ShortcutAction::GlobalSearch);
+            }
+            if input.consume_key(Modifiers::NONE, Key::F11) {
+                actions.push(ShortcutAction::ToggleFullscreen);
             }
 
             // --- Zoom dengan Ctrl ---

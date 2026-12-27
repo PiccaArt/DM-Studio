@@ -1,6 +1,6 @@
 [package]
 name = "dm_studio"
-version = "5.0.1"
+version = "5.0.2"
 edition = "2024"
 description = "DM Studio - Aplikasi desktop Windows untuk menata dan mencetak foto"
 authors = ["PT. Diamond Inti Solusindo <semarang@diamondintisolution.local>"]
@@ -15,7 +15,7 @@ panic = "abort"
 [dependencies]
 arboard = "3.7.0"
 eframe = "0.38.1"
-egui-phosphor = "0.15.0"
+egui-phosphor = { version = "0.15.0", features = ["regular", "fill"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff", "rayon"] }
 krilla = "0.8.2"
 rayon = "1.10"

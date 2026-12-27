@@ -1,4 +1,4 @@
-//! Struktur data Layer Teks dan pilihan font (bebas dari `egui`).
+//! Struktur data Layer Teks dengan dukungan penuh font sistem real-time (bebas dari `egui`).
 
 use serde::{Deserialize, Serialize};
 
@@ -9,108 +9,8 @@ use crate::core::units::pt_to_mm;
 pub const MIN_FONT_SIZE_PT: f32 = 6.0;
 pub const MAX_FONT_SIZE_PT: f32 = 300.0;
 
-/// Pilihan keluarga font standar yang tersedia di Windows (dengan fallback aman).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum TextFontFamily {
-    #[default]
-    Arial,
-    TimesNewRoman,
-    SegoeUi,
-    Georgia,
-    Consolas,
-}
-
-impl TextFontFamily {
-    /// Seluruh pilihan font untuk ditampilkan di Bar Opsi Alat Teks.
-    #[must_use]
-    pub const fn all() -> &'static [Self] {
-        &[
-            Self::Arial,
-            Self::TimesNewRoman,
-            Self::SegoeUi,
-            Self::Georgia,
-            Self::Consolas,
-        ]
-    }
-
-    /// Nama font yang ramah pengguna.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Arial => "Arial (Sans)",
-            Self::TimesNewRoman => "Times New Roman (Serif)",
-            Self::SegoeUi => "Segoe UI (Modern)",
-            Self::Georgia => "Georgia (Klasik)",
-            Self::Consolas => "Consolas (Mono)",
-        }
-    }
-
-    /// Nama kunci registrasi font unik berdasarkan kombinasi gaya (tebal/miring).
-    #[must_use]
-    pub const fn font_family_key(self, bold: bool, italic: bool) -> &'static str {
-        match (self, bold, italic) {
-            (Self::Arial, false, false) => "font_arial",
-            (Self::Arial, true, false) => "font_arial_b",
-            (Self::Arial, false, true) => "font_arial_i",
-            (Self::Arial, true, true) => "font_arial_bi",
-            (Self::TimesNewRoman, false, false) => "font_times",
-            (Self::TimesNewRoman, true, false) => "font_times_b",
-            (Self::TimesNewRoman, false, true) => "font_times_i",
-            (Self::TimesNewRoman, true, true) => "font_times_bi",
-            (Self::SegoeUi, false, false) => "font_segoe",
-            (Self::SegoeUi, true, false) => "font_segoe_b",
-            (Self::SegoeUi, false, true) => "font_segoe_i",
-            (Self::SegoeUi, true, true) => "font_segoe_bi",
-            (Self::Georgia, false, false) => "font_georgia",
-            (Self::Georgia, true, false) => "font_georgia_b",
-            (Self::Georgia, false, true) => "font_georgia_i",
-            (Self::Georgia, true, true) => "font_georgia_bi",
-            (Self::Consolas, false, false) => "font_consolas",
-            (Self::Consolas, true, false) => "font_consolas_b",
-            (Self::Consolas, false, true) => "font_consolas_i",
-            (Self::Consolas, true, true) => "font_consolas_bi",
-        }
-    }
-
-    /// Nama font standar untuk Windows GDI (`CreateFontW`).
-    #[must_use]
-    pub const fn windows_gdi_face_name(self) -> &'static str {
-        match self {
-            Self::Arial => "Arial",
-            Self::TimesNewRoman => "Times New Roman",
-            Self::SegoeUi => "Segoe UI",
-            Self::Georgia => "Georgia",
-            Self::Consolas => "Consolas",
-        }
-    }
-
-    /// Daftar kandidat nama file TTF di folder `C:\Windows\Fonts`.
-    #[must_use]
-    pub const fn windows_ttf_candidates(self, bold: bool, italic: bool) -> &'static [&'static str] {
-        match (self, bold, italic) {
-            (Self::Arial, false, false) => &["arial.ttf"],
-            (Self::Arial, true, false) => &["arialbd.ttf", "arial.ttf"],
-            (Self::Arial, false, true) => &["ariali.ttf", "arial.ttf"],
-            (Self::Arial, true, true) => &["arialbi.ttf", "arialbd.ttf", "arial.ttf"],
-            (Self::TimesNewRoman, false, false) => &["times.ttf"],
-            (Self::TimesNewRoman, true, false) => &["timesbd.ttf", "times.ttf"],
-            (Self::TimesNewRoman, false, true) => &["timesi.ttf", "times.ttf"],
-            (Self::TimesNewRoman, true, true) => &["timesbi.ttf", "timesbd.ttf", "times.ttf"],
-            (Self::SegoeUi, false, false) => &["segoeui.ttf"],
-            (Self::SegoeUi, true, false) => &["segoeuib.ttf", "segoeui.ttf"],
-            (Self::SegoeUi, false, true) => &["segoeuii.ttf", "segoeui.ttf"],
-            (Self::SegoeUi, true, true) => &["segoeuiz.ttf", "segoeuib.ttf", "segoeui.ttf"],
-            (Self::Georgia, false, false) => &["georgia.ttf"],
-            (Self::Georgia, true, false) => &["georgiab.ttf", "georgia.ttf"],
-            (Self::Georgia, false, true) => &["georgiai.ttf", "georgia.ttf"],
-            (Self::Georgia, true, true) => &["georgiaz.ttf", "georgiab.ttf", "georgia.ttf"],
-            (Self::Consolas, false, false) => &["consola.ttf"],
-            (Self::Consolas, true, false) => &["consolab.ttf", "consola.ttf"],
-            (Self::Consolas, false, true) => &["consolai.ttf", "consola.ttf"],
-            (Self::Consolas, true, true) => &["consolaz.ttf", "consolab.ttf", "consola.ttf"],
-        }
-    }
-}
+/// Teks sampel bawaan saat menambahkan teks baru (gaya editor grafis profesional).
+pub const DEFAULT_SAMPLE_TEXT: &str = "Lorem ipsum";
 
 /// Perataan paragraf teks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -132,34 +32,111 @@ impl TextAlign {
     }
 }
 
+/// Format wire untuk deserialisasi agar proyek `.dmps` lama (yang memakai enum `TimesNewRoman` / `SegoeUi`
+/// tanpa field `font_style`) tetap terbaca mulus 100% tanpa error.
+#[derive(Debug, Deserialize)]
+struct TextLayerDataWire {
+    content: String,
+    #[serde(default = "default_font_family")]
+    font_family: String,
+    #[serde(default)]
+    font_style: Option<String>,
+    font_size_pt: f32,
+    #[serde(default)]
+    bold: bool,
+    #[serde(default)]
+    italic: bool,
+    #[serde(default)]
+    alignment: TextAlign,
+    #[serde(default = "default_text_color")]
+    color: [u8; 4],
+}
+
+fn default_font_family() -> String {
+    "Arial".to_owned()
+}
+
+const fn default_text_color() -> [u8; 4] {
+    [20, 20, 20, 255]
+}
+
+fn map_legacy_family_name(raw: &str) -> String {
+    match raw {
+        "TimesNewRoman" => "Times New Roman".to_owned(),
+        "SegoeUi" => "Segoe UI".to_owned(),
+        other if other.trim().is_empty() => "Arial".to_owned(),
+        other => other.trim().to_owned(),
+    }
+}
+
 /// Data lengkap untuk sebuah Layer Teks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "TextLayerDataWire")]
 pub struct TextLayerData {
     pub content: String,
-    pub font_family: TextFontFamily,
+    /// Nama keluarga font sistem (misal `"Arial"`, `"Segoe UI"`, `"Poppins"`).
+    pub font_family: String,
+    /// Nama variasi gaya asli yang didukung font (misal `"Regular"`, `"Black"`, `"Narrow Bold"`).
+    pub font_style: String,
     pub font_size_pt: f32,
+    /// Penanda ketebalan (disinkronkan otomatis dari `font_style` untuk estimasi & kompatibilitas).
     pub bold: bool,
+    /// Penanda miring (disinkronkan otomatis dari `font_style` untuk estimasi & kompatibilitas).
     pub italic: bool,
     pub alignment: TextAlign,
     /// Warna RGBA8 (bawaan hitam pekat).
     pub color: [u8; 4],
 }
 
+impl From<TextLayerDataWire> for TextLayerData {
+    fn from(w: TextLayerDataWire) -> Self {
+        let font_family = map_legacy_family_name(&w.font_family);
+        let font_style = match w.font_style {
+            Some(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => match (w.bold, w.italic) {
+                (true, true) => "Bold Italic".to_owned(),
+                (true, false) => "Bold".to_owned(),
+                (false, true) => "Italic".to_owned(),
+                (false, false) => "Regular".to_owned(),
+            },
+        };
+        Self {
+            content: w.content,
+            font_family,
+            font_style,
+            font_size_pt: w.font_size_pt,
+            bold: w.bold,
+            italic: w.italic,
+            alignment: w.alignment,
+            color: w.color,
+        }
+    }
+}
+
 impl Default for TextLayerData {
     fn default() -> Self {
         Self {
-            content: "Teks Baru".to_owned(),
-            font_family: TextFontFamily::Arial,
+            content: DEFAULT_SAMPLE_TEXT.to_owned(),
+            font_family: default_font_family(),
+            font_style: "Regular".to_owned(),
             font_size_pt: 24.0,
             bold: false,
             italic: false,
             alignment: TextAlign::Center,
-            color: [20, 20, 20, 255],
+            color: default_text_color(),
         }
     }
 }
 
 impl TextLayerData {
+    /// Mengatur keluarga font dan variasi gaya sekaligus menyinkronkan flag `bold` & `italic`.
+    pub fn apply_font_face(&mut self, family: String, style: String, weight: u16, is_italic: bool) {
+        self.font_family = family;
+        self.font_style = style;
+        self.bold = weight >= 600;
+        self.italic = is_italic;
+    }
+
     /// Menjepit ukuran font agar selalu valid.
     #[must_use]
     pub fn normalized(mut self) -> Self {
@@ -167,6 +144,12 @@ impl TextLayerData {
             self.font_size_pt = 24.0;
         }
         self.font_size_pt = self.font_size_pt.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+        if self.font_family.trim().is_empty() {
+            self.font_family = default_font_family();
+        }
+        if self.font_style.trim().is_empty() {
+            self.font_style = "Regular".to_owned();
+        }
         self
     }
 
@@ -192,10 +175,15 @@ impl TextLayerData {
 pub fn estimate_text_box_mm(text: &TextLayerData) -> (f64, f64) {
     let size_pt = f64::from(text.font_size_pt.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT));
     let line_h_mm = pt_to_mm(size_pt) * 1.32;
-    let char_w_mm = pt_to_mm(size_pt) * if text.bold { 0.62 } else { 0.56 };
+    let style_low = text.font_style.to_ascii_lowercase();
+    let is_heavy = text.bold
+        || style_low.contains("bold")
+        || style_low.contains("black")
+        || style_low.contains("heavy");
+    let char_w_mm = pt_to_mm(size_pt) * if is_heavy { 0.62 } else { 0.56 };
 
     let lines: Vec<&str> = if text.content.is_empty() {
-        vec!["Teks"]
+        vec![DEFAULT_SAMPLE_TEXT]
     } else {
         text.content.lines().collect()
     };
@@ -216,6 +204,32 @@ pub fn estimate_text_box_mm(text: &TextLayerData) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teks_sampel_bawaan_adalah_lorem_ipsum() {
+        let def = TextLayerData::default();
+        assert_eq!(def.content, "Lorem ipsum");
+        assert_eq!(def.font_style, "Regular");
+    }
+
+    #[test]
+    fn deserialisasi_proyek_lama_memetakan_enum_font_dan_gaya_dengan_benar() {
+        let legacy_json = r#"{
+            "content": "Studio Lama",
+            "font_family": "TimesNewRoman",
+            "font_size_pt": 28.0,
+            "bold": true,
+            "italic": true,
+            "alignment": "Center",
+            "color": [20, 20, 20, 255]
+        }"#;
+        let parsed: TextLayerData =
+            serde_json::from_str(legacy_json).expect("deserialisasi format lama harus sukses");
+        assert_eq!(parsed.font_family, "Times New Roman");
+        assert_eq!(parsed.font_style, "Bold Italic");
+        assert!(parsed.bold);
+        assert!(parsed.italic);
+    }
 
     #[test]
     fn estimasi_kotak_teks_membesar_untuk_multi_baris() {

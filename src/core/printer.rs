@@ -1032,13 +1032,26 @@ mod win32_impl {
     ) {
         let font_pt = f64::from(text.font_size_pt.max(6.0)) * scale;
         let height_px = -((font_pt / 72.0) * f64::from(dpi_y)).round().max(6.0) as i32;
-        let weight = if text.bold {
-            FW_BOLD as i32
+        let catalog = crate::core::system_fonts::system_font_catalog();
+        let resolved = catalog.resolve_face(&text.font_family, &text.font_style);
+        let (gdi_name, weight, italic) = if let Some(face) = resolved {
+            (
+                face.gdi_family.as_str(),
+                i32::from(face.weight),
+                u32::from(face.is_italic),
+            )
         } else {
-            FW_NORMAL as i32
+            (
+                text.font_family.as_str(),
+                if text.bold {
+                    FW_BOLD as i32
+                } else {
+                    FW_NORMAL as i32
+                },
+                u32::from(text.italic),
+            )
         };
-        let italic = u32::from(text.italic);
-        let face_w = to_wide_null(text.font_family.windows_gdi_face_name());
+        let face_w = to_wide_null(gdi_name);
 
         let font = unsafe {
             CreateFontW(

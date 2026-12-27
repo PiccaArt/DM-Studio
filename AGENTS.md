@@ -73,5 +73,7 @@ A5 148x210, A4 210x297, A3 297x420, Letter 215.9x279.4, F4/Folio 215x330, custom
 ## Cara kerja
 - Kerjakan hanya tahap yang diminta.
 - Buat rencana dulu dan tunggu persetujuan.
-- Sebelum menyatakan selesai: `cargo fmt`, `cargo clippy`, `cargo test` harus lolos.
+- Selama pengerjaan / revisi bertahap: cukup verifikasi dengan `cargo test` saja (lalu pengguna tes langsung dengan `cargo run`), tanpa build rilis `.exe`.
+- Setelah pengguna menyatakan hasil sudah oke / siap commit & push: baru jalankan pengecekan lengkap `cargo fmt`, `cargo clippy`, dan `cargo test`.
+- Build `.exe` rilis & Installer hanya dijalankan saat siap rilis versi baru (atau otomatis lewat GitHub Actions saat push tag `v*`).
 - Buat unit test untuk konversi mm ke piksel dan susun otomatis.

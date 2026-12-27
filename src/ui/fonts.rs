@@ -1,21 +1,40 @@
-//! Memuat font antarmuka profesional (Segoe UI ala Photoshop Windows + Consolas monospace),
-//! font ikon `egui-phosphor`, serta font sistem Windows untuk Alat Teks.
+//! Memuat font antarmuka profesional (`Segoe UI` + `Consolas` + `egui-phosphor` + fallback CJK)
+//! serta pemuat font sistem *on-demand* (lazy) untuk Alat Teks agar ratusan font Windows
+//! (`.ttf`, `.otf`, `.ttc`) dapat dipakai secara real-time tanpa memperlambat startup.
 
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId};
 
-use crate::core::text::TextFontFamily;
+use crate::core::system_fonts::system_font_catalog;
+
+/// Nama keluarga font untuk varian ikon padat (`egui-phosphor` Fill).
+pub const PHOSPHOR_FILL_FAMILY: &str = "phosphor_fill";
+
+/// Mengembalikan `FontId` untuk merender ikon `egui-phosphor` varian **Fill** (padat & tajam).
+#[must_use]
+pub fn phosphor_fill_font_id(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(PHOSPHOR_FILL_FAMILY.into()))
+}
+
+struct FontRegistry {
+    defs: FontDefinitions,
+    default_proportional: Vec<String>,
+    loaded_keys: HashSet<String>,
+}
+
+static FONT_REGISTRY: Mutex<Option<FontRegistry>> = Mutex::new(None);
 
 /// Mendaftarkan font UI (`Segoe UI` + `Consolas`), font ikon `egui-phosphor`,
-/// dan font sistem Windows untuk Alat Teks ke `egui::Context`.
-/// Aman jika ada file font yang tidak ditemukan (otomatis memakai fallback bawaan).
+/// serta font cadangan CJK ke `egui::Context`. Font Alat Teks dimuat otomatis *on-demand*
+/// ketika dipilih atau dirender di kanvas.
 pub fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let windows_fonts_dir = Path::new(r"C:\Windows\Fonts");
 
-    // 1. Font antarmuka utama: Segoe UI (font standar Photoshop Windows)
+    // 1. Font antarmuka utama: Segoe UI
     if let Some(ui_bytes) = load_first_available_font(
         windows_fonts_dir,
         &["segoeui.ttf", "arial.ttf", "tahoma.ttf"],
@@ -46,10 +65,15 @@ pub fn setup_fonts(ctx: &egui::Context) {
             .insert(0, "ui_consolas".to_owned());
     }
 
-    // 3. Tambahkan font ikon `egui-phosphor` sebagai fallback setelah font teks utama
+    // 3. Tambahkan font ikon `egui-phosphor` (Regular untuk umum + Fill terpisah untuk tombol khusus)
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    egui_phosphor::add_font_bytes_as_family(
+        &mut fonts,
+        PHOSPHOR_FILL_FAMILY,
+        egui_phosphor::Variant::Fill.font_bytes(),
+    );
 
-    // 3b. Font cadangan CJK bawaan Windows agar bahasa Korea (KR) & Mandarin (CHN) tampil tajam
+    // 4. Font cadangan CJK bawaan Windows agar bahasa Korea (KR) & Mandarin (CHN) tampil tajam
     if let Some(kr_bytes) = load_first_available_font(windows_fonts_dir, &["malgun.ttf"]) {
         fonts.font_data.insert(
             "ui_cjk_kr".to_owned(),
@@ -81,47 +105,58 @@ pub fn setup_fonts(ctx: &egui::Context) {
         .cloned()
         .unwrap_or_default();
 
-    // 4. Daftarkan keluarga font untuk Alat Teks di kanvas
-    for &family in TextFontFamily::all() {
-        for bold in [false, true] {
-            for italic in [false, true] {
-                let key = family.font_family_key(bold, italic);
-                let mut chain = Vec::new();
+    ctx.set_fonts(fonts.clone());
 
-                if let Some(bytes) = load_first_available_font(
-                    windows_fonts_dir,
-                    family.windows_ttf_candidates(bold, italic),
-                ) {
-                    fonts
-                        .font_data
-                        .insert(key.to_owned(), Arc::new(FontData::from_owned(bytes)));
-                    chain.push(key.to_owned());
-                }
-
-                for fallback in &default_proportional {
-                    if !chain.contains(fallback) {
-                        chain.push(fallback.clone());
-                    }
-                }
-
-                fonts.families.insert(FontFamily::Name(key.into()), chain);
-            }
-        }
+    if let Ok(mut guard) = FONT_REGISTRY.lock() {
+        *guard = Some(FontRegistry {
+            defs: fonts,
+            default_proportional,
+            loaded_keys: HashSet::new(),
+        });
     }
 
-    ctx.set_fonts(fonts);
+    // Pindai katalog font sistem secara cepat di awal agar dropdown langsung siap
+    let _ = system_font_catalog();
 }
 
-/// Mengembalikan `egui::FontId` sesuai keluarga font, gaya tebal/miring, dan ukuran layar (pt).
+/// Memastikan font sistem `(family, style)` sudah terdaftar di `egui::Context` (dimuat sekali saja
+/// secara *on-demand*) lalu mengembalikan `egui::FontId` untuk dirender pada ukuran `size_screen_pt`.
 #[must_use]
-pub fn text_font_id(
-    family: TextFontFamily,
-    bold: bool,
-    italic: bool,
-    size_screen_pt: f32,
-) -> FontId {
-    let key = family.font_family_key(bold, italic);
-    FontId::new(size_screen_pt.max(4.0), FontFamily::Name(key.into()))
+pub fn text_font_id(ctx: &egui::Context, family: &str, style: &str, size_screen_pt: f32) -> FontId {
+    let size = size_screen_pt.max(4.0);
+    let catalog = system_font_catalog();
+    let Some(face) = catalog.resolve_face(family, style) else {
+        return FontId::proportional(size);
+    };
+
+    let key = face.cache_key();
+
+    if let Ok(mut guard) = FONT_REGISTRY.lock()
+        && let Some(reg) = guard.as_mut()
+    {
+        if !reg.loaded_keys.contains(&key) {
+            let mut chain = Vec::new();
+            if let Ok(bytes) = std::fs::read(&face.path) {
+                let mut fd = FontData::from_owned(bytes);
+                fd.index = face.face_index;
+                reg.defs.font_data.insert(key.clone(), Arc::new(fd));
+                chain.push(key.clone());
+            }
+            for fallback in &reg.default_proportional {
+                if !chain.contains(fallback) {
+                    chain.push(fallback.clone());
+                }
+            }
+            reg.defs
+                .families
+                .insert(FontFamily::Name(Arc::from(key.as_str())), chain);
+            reg.loaded_keys.insert(key.clone());
+            ctx.set_fonts(reg.defs.clone());
+        }
+        return FontId::new(size, FontFamily::Name(Arc::from(key.as_str())));
+    }
+
+    FontId::proportional(size)
 }
 
 fn load_first_available_font(dir: &Path, candidates: &[&str]) -> Option<Vec<u8>> {

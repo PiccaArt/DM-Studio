@@ -13,14 +13,29 @@ use crate::core::i18n::{Language, current_language, tr};
 use crate::core::layout::LayerAlignment;
 use crate::core::recent::RecentProjectEntry;
 use crate::ui::canvas::{
-    CanvasView, ColorSessionState, TextureCacheKey, draw_transformed_image, effective_layer_color,
-    lookup_layer_texture,
+    CanvasView, ColorSessionState, RulerUnit, TextureCacheKey, draw_transformed_image,
+    effective_layer_color, lookup_layer_texture,
 };
 use crate::ui::shortcuts::{ShortcutAction, TEMP_PAN_SHORTCUT_LABEL};
 use crate::ui::theme;
 use crate::ui::toolbar::Tool;
 use crate::ui::welcome_screen::WelcomeTab;
 use crate::ui::workspace::{PanelId, WorkspaceLayout};
+
+/// State sementara saat pengguna menahan & menyeret baris layer naik-turun ala Photoshop.
+#[derive(Debug, Clone)]
+pub struct LayerDragState {
+    /// Semua layer yang ikut dipindahkan (1 layer atau seluruh layer terpilih sekaligus).
+    pub moving_layers: Vec<LayerId>,
+    /// Indeks visual baris asal yang dipegang (0 = paling atas) untuk sensitivitas arah seret.
+    pub source_vis_idx: usize,
+    /// Posisi awal saat tombol kiri mouse mulai ditekan (untuk ambang geser 3.5 px).
+    pub press_pos: egui::Pos2,
+    /// Menjadi `true` setelah kursor bergeser melewati ambang agar klik biasa tidak terganggu.
+    pub active: bool,
+    /// Label ringkas untuk badge melayang saat menyeret.
+    pub drag_label: String,
+}
 
 /// Aksi yang dipicu dari menu bar, bar opsi alat, atau panel kanan.
 #[derive(Debug, Clone)]
@@ -98,6 +113,10 @@ pub enum PanelEvent {
         layer_id: LayerId,
         to_top: bool,
     },
+    ReorderLayers {
+        layer_ids: Vec<LayerId>,
+        insert_index: usize,
+    },
     TransformLayer {
         layer_id: LayerId,
         x_mm: f64,
@@ -119,6 +138,7 @@ pub enum PanelEvent {
     OpenWelcomeTab(WelcomeTab),
     SetLanguage(Language),
     ToggleTheme,
+    ToggleFullscreen,
     OpenAboutDialog,
     ResetWorkspace,
     Quit,
@@ -1173,8 +1193,8 @@ pub fn show_document_box_contents(ui: &mut egui::Ui, document: Option<&Document>
 }
 
 /// Merender isi Kotak **Layer** modular:
-/// - Bagian atas/tengah: kotak ganti nama cepat + daftar layer yang bisa di-scroll.
-/// - Bagian paling bawah (footer tetap ala Photoshop): 6 tombol aksi (Impor, Teks, Naik, Turun, Duplikat, Hapus).
+/// - Bagian atas/tengah: kotak ganti nama cepat + daftar layer yang bisa di-scroll & diseret naik-turun ala Photoshop.
+/// - Bagian paling bawah (footer tetap ala Photoshop): 7 tombol aksi responsif.
 #[allow(clippy::too_many_arguments)]
 pub fn show_layer_box_contents(
     ui: &mut egui::Ui,
@@ -1183,6 +1203,7 @@ pub fn show_layer_box_contents(
     selected_layers: &[LayerId],
     color_session: Option<&ColorSessionState>,
     rename_draft: &mut Option<(LayerId, String)>,
+    layer_drag: &mut Option<LayerDragState>,
 ) -> PanelEvent {
     let mut event = PanelEvent::None;
     let primary_selected = selected_layers.last().copied();
@@ -1190,24 +1211,50 @@ pub fn show_layer_box_contents(
         LayerSelectMode::from_modifiers(i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift)
     });
 
-    const FOOTER_BAR_HEIGHT: f32 = 44.0;
-    let list_area_h = (ui.available_height() - FOOTER_BAR_HEIGHT).max(48.0);
+    const FOOTER_BAR_HEIGHT: f32 = 38.0;
+    let total_avail_h = ui.available_height();
+    let list_area_h = (total_avail_h - FOOTER_BAR_HEIGHT).max(24.0);
+    let avail_w = ui.available_width();
+
+    // Nolkan jarak vertikal antar blok utama agar total tinggi (list + footer)
+    // tepat sama dengan ruang yang tersedia tanpa pernah meluber melewati status bar.
+    ui.spacing_mut().item_spacing.y = 0.0;
 
     // =========================================================================
-    // 1. DAFTAR LAYER (SCROLLABLE)
+    // 1. DAFTAR LAYER (SCROLLABLE + DRAG & DROP URUTAN ALA PHOTOSHOP)
     // =========================================================================
     ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), list_area_h),
+        Vec2::new(avail_w, list_area_h),
         egui::Layout::top_down(egui::Align::LEFT),
         |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
             let Some(document) = document else {
                 *rename_draft = None;
+                *layer_drag = None;
                 ui.add_space(6.0);
                 ui.label(RichText::new(tr("panel.no_doc")).color(theme::text_secondary()));
                 ui.add_space(4.0);
                 ui.label(RichText::new(tr("panel.layer.no_doc")).small().weak());
                 return;
             };
+
+            // Bersihkan state drag jika dokumen sudah punya <= 1 layer atau tombol Esc ditekan
+            if document.layers.len() <= 1 || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                *layer_drag = None;
+            }
+
+            // Aktifkan drag jika tombol kiri masih ditahan dan kursor bergeser >= 3.5 px
+            let pointer_pos = ui.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()));
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            if let Some(drag) = layer_drag.as_mut()
+                && !drag.active
+                && primary_down
+                && let Some(pos) = pointer_pos
+                && pos.distance(drag.press_pos) >= 3.5
+            {
+                drag.active = true;
+            }
+            let drag_is_active = layer_drag.as_ref().is_some_and(|d| d.active);
 
             // Kotak ganti nama cepat untuk 1 layer terpilih
             if selected_layers.len() == 1
@@ -1236,8 +1283,15 @@ pub fn show_layer_box_contents(
                 *rename_draft = None;
             }
 
-            egui::ScrollArea::vertical()
+            let scroll_max_h = ui.available_height().max(24.0);
+            let mut row_rects: Vec<(usize, egui::Rect)> = Vec::new();
+            let scroll_out = egui::ScrollArea::vertical()
                 .id_salt("layer_list_scroll")
+                .max_height(scroll_max_h)
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Never,
+                    ..egui::scroll_area::ScrollSource::ALL
+                })
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if document.layers.is_empty() {
@@ -1252,20 +1306,33 @@ pub fn show_layer_box_contents(
                                 );
                             });
                     } else {
-                        for layer in document.layers.iter().rev() {
+                        let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
+                        for (vis_idx, layer) in document.layers.iter().rev().enumerate() {
                             let is_selected = selected_layers.contains(&layer.id);
-                            let row_fill = if is_selected {
+                            let is_being_dragged = drag_is_active
+                                && layer_drag
+                                    .as_ref()
+                                    .is_some_and(|d| d.moving_layers.contains(&layer.id));
+
+                            let row_fill = if is_being_dragged {
+                                theme::bg_input()
+                            } else if is_selected {
                                 theme::accent_amber_fill()
                             } else {
                                 theme::bg_layer_row()
                             };
-                            let row_stroke = if is_selected {
+                            let row_stroke = if is_being_dragged {
+                                egui::Stroke::new(1.0, theme::accent_amber())
+                            } else if is_selected {
                                 egui::Stroke::new(1.0, theme::accent_amber_border())
                             } else {
                                 egui::Stroke::new(1.0, theme::border_subtle())
                             };
 
-                            egui::Frame::NONE
+                            let mut eye_rect = egui::Rect::NOTHING;
+                            let mut lock_rect = egui::Rect::NOTHING;
+
+                            let frame_resp = egui::Frame::NONE
                                 .fill(row_fill)
                                 .stroke(row_stroke)
                                 .corner_radius(egui::CornerRadius::same(theme::CONTROL_RADIUS))
@@ -1278,7 +1345,7 @@ pub fn show_layer_box_contents(
                                         } else {
                                             (icons::EYE_SLASH, theme::text_muted())
                                         };
-                                        if ui
+                                        let eye_resp = ui
                                             .add(
                                                 egui::Button::new(
                                                     RichText::new(eye_icon)
@@ -1291,19 +1358,19 @@ pub fn show_layer_box_contents(
                                                 "Sembunyikan layer"
                                             } else {
                                                 "Tampilkan layer"
-                                            })
-                                            .clicked()
-                                        {
+                                            });
+                                        eye_rect = eye_resp.rect;
+                                        if eye_resp.clicked() {
                                             event = PanelEvent::ToggleLayerVisibility {
                                                 layer_id: layer.id,
                                                 visible: !layer.visible,
                                             };
                                         }
 
-                                        // Thumbnail Foto atau Ikon Teks
+                                        // Thumbnail Foto atau Ikon Teks (hanya visual; interaksi klik & seret ditangani penuh oleh seluruh kartu)
                                         let thumb_size = Vec2::splat(28.0);
-                                        let (thumb_rect, thumb_resp) = ui
-                                            .allocate_exact_size(thumb_size, egui::Sense::click());
+                                        let (thumb_rect, _) = ui
+                                            .allocate_exact_size(thumb_size, egui::Sense::hover());
                                         ui.painter().rect_filled(
                                             thumb_rect,
                                             3.0,
@@ -1381,14 +1448,6 @@ pub fn show_layer_box_contents(
                                                 );
                                             }
                                         }
-                                        if thumb_resp.double_clicked() && layer.is_text() {
-                                            event = PanelEvent::StartEditTextLayer(layer.id);
-                                        } else if thumb_resp.clicked() {
-                                            event = PanelEvent::SelectLayer {
-                                                layer_id: layer.id,
-                                                mode: select_mode,
-                                            };
-                                        }
 
                                         let subtitle = if layer.is_placeholder() {
                                             format!(
@@ -1419,50 +1478,38 @@ pub fn show_layer_box_contents(
                                             )
                                         };
 
-                                        // Perluas area klik ke seluruh ruang kosong antara thumbnail dan ikon gembok
                                         let mid_w = (ui.available_width() - 24.0).max(40.0);
-                                        let mid_resp = ui
-                                            .allocate_ui_with_layout(
-                                                Vec2::new(mid_w, 30.0),
-                                                egui::Layout::top_down(egui::Align::LEFT),
-                                                |ui| {
-                                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&layer.name)
-                                                                .color(if layer.visible {
-                                                                    theme::text_primary()
-                                                                } else {
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(mid_w, 30.0),
+                                            egui::Layout::top_down(egui::Align::LEFT),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&layer.name)
+                                                            .color(
+                                                                if is_being_dragged
+                                                                    || !layer.visible
+                                                                {
                                                                     theme::text_muted()
-                                                                })
-                                                                .strong(),
-                                                        )
-                                                        .truncate()
-                                                        .selectable(false),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(subtitle).small().weak(),
-                                                        )
-                                                        .truncate()
-                                                        .selectable(false),
-                                                    );
-                                                },
-                                            )
-                                            .response;
-                                        let row_click = ui.interact(
-                                            mid_resp.rect,
-                                            ui.scope_id().with(("layer_row_click", layer.id.0)),
-                                            egui::Sense::click(),
+                                                                } else {
+                                                                    theme::text_primary()
+                                                                },
+                                                            )
+                                                            .strong(),
+                                                    )
+                                                    .truncate()
+                                                    .selectable(false),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(subtitle).small().weak(),
+                                                    )
+                                                    .truncate()
+                                                    .selectable(false),
+                                                );
+                                            },
                                         );
-                                        if row_click.double_clicked() && layer.is_text() {
-                                            event = PanelEvent::StartEditTextLayer(layer.id);
-                                        } else if row_click.clicked() {
-                                            event = PanelEvent::SelectLayer {
-                                                layer_id: layer.id,
-                                                mode: select_mode,
-                                            };
-                                        }
 
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -1477,7 +1524,7 @@ pub fn show_layer_box_contents(
                                                 } else {
                                                     theme::text_muted()
                                                 };
-                                                if ui
+                                                let lock_resp = ui
                                                     .add(
                                                         egui::Button::new(
                                                             RichText::new(lock_icon)
@@ -1489,9 +1536,9 @@ pub fn show_layer_box_contents(
                                                         tr("menu.object.unlock")
                                                     } else {
                                                         tr("menu.object.lock")
-                                                    })
-                                                    .clicked()
-                                                {
+                                                    });
+                                                lock_rect = lock_resp.rect;
+                                                if lock_resp.clicked() {
                                                     event = PanelEvent::ToggleLayerLocked {
                                                         layer_id: layer.id,
                                                         locked: !layer.locked,
@@ -1501,15 +1548,221 @@ pub fn show_layer_box_contents(
                                         );
                                     });
                                 });
+
+                            // Satu area interaksi PENUH mencakup seluruh kartu layer (dari kanan ikon Mata
+                            // sampai kiri ikon Gembok, tinggi penuh atas-bawah) tanpa area mati!
+                            let card_rect = frame_resp.response.rect;
+                            let drag_zone = egui::Rect::from_min_max(
+                                egui::Pos2::new(
+                                    (eye_rect.max.x + 2.0).min(card_rect.max.x),
+                                    card_rect.min.y,
+                                ),
+                                egui::Pos2::new(
+                                    (lock_rect.min.x - 2.0).max(card_rect.min.x),
+                                    card_rect.max.y,
+                                ),
+                            );
+                            let mut card_resp = ui.interact(
+                                drag_zone,
+                                ui.scope_id().with(("layer_card_drag", layer.id.0)),
+                                egui::Sense::click_and_drag(),
+                            );
+                            if document.layers.len() > 1 && !drag_is_active {
+                                card_resp = card_resp.on_hover_cursor(egui::CursorIcon::Grab);
+                            }
+
+                            // Mulai sesi seret urutan saat mouse kiri ditekan di area mana saja pada kartu layer
+                            if document.layers.len() > 1
+                                && layer_drag.is_none()
+                                && (card_resp.drag_started_by(egui::PointerButton::Primary)
+                                    || (primary_pressed
+                                        && pointer_pos.is_some_and(|p| drag_zone.contains(p))))
+                                && let Some(pos) = pointer_pos
+                            {
+                                let moving_layers = if is_selected && selected_layers.len() > 1 {
+                                    selected_layers.to_vec()
+                                } else {
+                                    vec![layer.id]
+                                };
+                                let drag_label = if moving_layers.len() > 1 {
+                                    format!("{} layer", moving_layers.len())
+                                } else {
+                                    layer.name.clone()
+                                };
+                                *layer_drag = Some(LayerDragState {
+                                    moving_layers,
+                                    source_vis_idx: vis_idx,
+                                    press_pos: pos,
+                                    active: card_resp.drag_started_by(egui::PointerButton::Primary),
+                                    drag_label,
+                                });
+                            }
+
+                            if !drag_is_active {
+                                if card_resp.double_clicked() && layer.is_text() {
+                                    event = PanelEvent::StartEditTextLayer(layer.id);
+                                } else if card_resp.clicked() {
+                                    event = PanelEvent::SelectLayer {
+                                        layer_id: layer.id,
+                                        mode: select_mode,
+                                    };
+                                }
+                            }
+
+                            row_rects.push((vis_idx, card_rect));
                             ui.add_space(3.0);
                         }
                     }
+
+                    // Auto-scroll pelan saat menyeret mendekati tepi atas/bawah area daftar layer
+                    if drag_is_active && let Some(pos) = pointer_pos {
+                        let clip = ui.clip_rect();
+                        const EDGE_ZONE: f32 = 22.0;
+                        if pos.y < clip.top() + EDGE_ZONE && pos.y >= clip.top() - 30.0 {
+                            ui.scroll_with_delta(Vec2::new(0.0, 6.0));
+                            ui.ctx().request_repaint();
+                        } else if pos.y > clip.bottom() - EDGE_ZONE && pos.y <= clip.bottom() + 30.0
+                        {
+                            ui.scroll_with_delta(Vec2::new(0.0, -6.0));
+                            ui.ctx().request_repaint();
+                        }
+                    }
                 });
+
+            // Hitung target slot jatuhan (peka arah seret naik/turun), gambar garis indikator Amber & badge melayang
+            if let Some(drag) = layer_drag.clone() {
+                if drag.active {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    ui.ctx().request_repaint();
+                    let total = document.layers.len();
+                    let list_rect = scroll_out.inner_rect;
+
+                    let (target_vis_slot, indicator_y) = if let Some(pos) = pointer_pos
+                        && !row_rects.is_empty()
+                    {
+                        // Peka arah seret:
+                        // - Seret ke bawah masuk 25% bagian atas kartu tetangga -> langsung pindah di bawahnya
+                        // - Seret ke atas masuk 75% bagian bawah kartu tetangga -> langsung pindah di atasnya
+                        let threshold_for = |vis_i: usize, rect: egui::Rect| -> f32 {
+                            if vis_i > drag.source_vis_idx {
+                                rect.top() + rect.height() * 0.25
+                            } else if vis_i < drag.source_vis_idx {
+                                rect.top() + rect.height() * 0.75
+                            } else {
+                                rect.center().y
+                            }
+                        };
+
+                        let first_thresh = threshold_for(row_rects[0].0, row_rects[0].1);
+                        if pos.y < first_thresh {
+                            (0, row_rects[0].1.top() - 1.5)
+                        } else {
+                            let mut chosen_slot = total;
+                            let mut chosen_y = row_rects
+                                .last()
+                                .map_or(list_rect.bottom(), |(_, r)| r.bottom() + 1.5);
+                            for idx in 0..row_rects.len() {
+                                let (vis_i, rect) = row_rects[idx];
+                                if pos.y >= threshold_for(vis_i, rect) {
+                                    chosen_slot = vis_i + 1;
+                                    chosen_y = if let Some((_, next_rect)) = row_rects.get(idx + 1)
+                                    {
+                                        (rect.bottom() + next_rect.top()) * 0.5
+                                    } else {
+                                        rect.bottom() + 1.5
+                                    };
+                                }
+                            }
+                            (chosen_slot, chosen_y)
+                        }
+                    } else {
+                        (drag.source_vis_idx, list_rect.top())
+                    };
+
+                    // Cek apakah posisi target benar-benar memindahkan layer (bukan posisi aslinya)
+                    let is_same_spot_single = drag.moving_layers.len() == 1
+                        && (target_vis_slot == drag.source_vis_idx
+                            || target_vis_slot == drag.source_vis_idx + 1);
+
+                    // Gambar garis tujuan horizontal Amber + titik ujung ala Photoshop
+                    let clamped_y =
+                        indicator_y.clamp(list_rect.top() + 1.0, list_rect.bottom() - 1.0);
+                    let x_left = list_rect.left() + 4.0;
+                    let x_right = list_rect.right() - 4.0;
+                    let line_col = if is_same_spot_single {
+                        theme::text_muted()
+                    } else {
+                        theme::accent_amber()
+                    };
+                    let p = ui.painter().with_clip_rect(list_rect.expand(4.0));
+                    p.line_segment(
+                        [
+                            egui::Pos2::new(x_left, clamped_y),
+                            egui::Pos2::new(x_right, clamped_y),
+                        ],
+                        egui::Stroke::new(if is_same_spot_single { 1.5 } else { 2.5 }, line_col),
+                    );
+                    if !is_same_spot_single {
+                        p.circle_filled(egui::Pos2::new(x_left, clamped_y), 3.5, line_col);
+                        p.circle_filled(egui::Pos2::new(x_right, clamped_y), 3.5, line_col);
+                    }
+
+                    // Badge melayang mengikuti kursor berisi nama / jumlah layer yang sedang dipindahkan
+                    if let Some(pos) = pointer_pos {
+                        egui::Area::new(egui::Id::unique("layer_drag_ghost_badge"))
+                            .order(egui::Order::Tooltip)
+                            .interactable(false)
+                            .fixed_pos(pos + Vec2::new(14.0, 10.0))
+                            .show(ui.ctx(), |ui| {
+                                egui::Frame::NONE
+                                    .fill(theme::bg_card())
+                                    .stroke(egui::Stroke::new(1.0, theme::accent_amber_border()))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .shadow(egui::epaint::Shadow {
+                                        offset: [0, 4],
+                                        blur: 10,
+                                        spread: 0,
+                                        color: Color32::from_black_alpha(140),
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            ui.label(
+                                                RichText::new(icons::LIST)
+                                                    .size(12.0)
+                                                    .color(theme::accent_amber()),
+                                            );
+                                            ui.label(
+                                                RichText::new(&drag.drag_label)
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(theme::text_primary()),
+                                            );
+                                        });
+                                    });
+                            });
+                    }
+
+                    // Saat mouse dilepas, kirim perintah ReorderLayers ke CommandManager
+                    if !primary_down {
+                        let insert_index = total.saturating_sub(target_vis_slot);
+                        event = PanelEvent::ReorderLayers {
+                            layer_ids: drag.moving_layers,
+                            insert_index,
+                        };
+                        *layer_drag = None;
+                    }
+                } else if !primary_down {
+                    // Mouse dilepas sebelum ambang geser 5 px -> bukan drag, bersihkan state
+                    *layer_drag = None;
+                }
+            }
         },
     );
 
     // =========================================================================
-    // 2. BAR FOOTER AKSI LAYER: MASING-MASING TOMBOL TERPISAH & ROUNDED (DIANGKAT RAPI)
+    // 2. BAR FOOTER AKSI LAYER: RESPONSIF (AUTO MENYESUAIKAN LEBAR PANEL, ANTI TUMPUK)
     // =========================================================================
     let has_doc = document.is_some();
     let has_sel = has_doc && !selected_layers.is_empty();
@@ -1519,141 +1772,194 @@ pub fn show_layer_box_contents(
         None
     };
 
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail_w, FOOTER_BAR_HEIGHT),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+            // Garis pemisah tipis presisi (1 px) tanpa jarak berlebih
+            let (sep_rect, _) =
+                ui.allocate_exact_size(Vec2::new(avail_w, 1.0), egui::Sense::hover());
+            ui.painter().hline(
+                sep_rect.x_range(),
+                sep_rect.center().y,
+                egui::Stroke::new(1.0, theme::border_subtle()),
+            );
+            ui.add_space(6.0);
 
-        let btn_sz = Vec2::new(28.0, 26.0);
-        let footer_btn =
-            |ui: &mut egui::Ui, icon: &str, tint: Color32, enabled: bool, tip: String| -> bool {
-                let (icon_col, fill, stroke) = if enabled {
-                    (
-                        tint,
-                        theme::bg_control(),
-                        egui::Stroke::new(1.0, theme::border_strong()),
-                    )
-                } else {
-                    (
-                        theme::icon_disabled(),
-                        theme::bg_input(),
-                        egui::Stroke::new(1.0, theme::border_subtle()),
-                    )
-                };
-                let resp = ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(RichText::new(icon).size(14.5).color(icon_col))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(egui::CornerRadius::same(7))
-                            .min_size(btn_sz),
-                    )
-                    .on_hover_text(&tip)
-                    .on_disabled_hover_text(&tip);
-                enabled && resp.clicked()
+            // Hitung ukuran 7 tombol & jarak secara dinamis mengikuti lebar panel saat digeser
+            const TOTAL_BTNS: f32 = 7.0;
+            let gap = if avail_w >= 245.0 {
+                5.0
+            } else if avail_w >= 205.0 {
+                3.5
+            } else {
+                2.5
             };
+            let min_center_gap = if avail_w >= 245.0 { 10.0 } else { gap + 2.0 };
+            let btn_w = ((avail_w - 5.0 * gap - min_center_gap) / TOTAL_BTNS)
+                .floor()
+                .clamp(18.0, 29.0);
+            let btn_h = 26.0;
+            let btn_sz = Vec2::new(btn_w, btn_h);
+            let icon_size = if btn_w < 23.0 {
+                12.0
+            } else if btn_w < 26.0 {
+                13.5
+            } else {
+                14.5
+            };
+            let used_w = TOTAL_BTNS * btn_w + 5.0 * gap;
+            let center_gap = (avail_w - used_w).max(gap);
 
-        if footer_btn(
-            ui,
-            icons::IMAGES,
-            theme::icon_emerald(),
-            has_doc,
-            format!(
-                "{} ({})",
-                tr("panel.layer.import_tip"),
-                ShortcutAction::ImportPhotos.label()
-            ),
-        ) {
-            event = PanelEvent::ImportPhotos;
-        }
-        if footer_btn(
-            ui,
-            icons::TEXT_T,
-            theme::icon_violet(),
-            has_doc,
-            format!(
-                "{} ({})",
-                tr("panel.layer.text_tip"),
-                ShortcutAction::ToolText.label()
-            ),
-        ) {
-            event = PanelEvent::CreateTextAtCenter;
-        }
-        if footer_btn(
-            ui,
-            icons::IMAGE_SQUARE,
-            theme::icon_cyan(),
-            has_doc,
-            format!(
-                "{} ({})",
-                tr("panel.layer.placeholder_tip"),
-                ShortcutAction::AddPlaceholder.label()
-            ),
-        ) {
-            event = PanelEvent::OpenPlaceholderDialog;
-        }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().button_padding = Vec2::ZERO;
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-
-            if footer_btn(
-                ui,
-                icons::TRASH,
-                theme::icon_coral(),
-                has_sel,
-                format!(
-                    "{} ({})",
-                    tr("panel.layer.delete_tip"),
-                    ShortcutAction::DeleteLayer.label()
-                ),
-            ) {
-                event = PanelEvent::DeleteSelectedLayers;
-            }
-            if footer_btn(
-                ui,
-                icons::STACK_PLUS,
-                theme::icon_amber(),
-                has_sel,
-                format!(
-                    "{} ({})",
-                    tr("panel.layer.duplicate_tip"),
-                    ShortcutAction::DuplicateLayer.label()
-                ),
-            ) {
-                event = PanelEvent::DuplicateSelectedLayers;
-            }
-            if footer_btn(
-                ui,
-                icons::ARROW_DOWN,
-                theme::icon_sky(),
-                single_sel.is_some(),
-                tr("panel.layer.move_down_tip"),
-            ) && let Some(id) = single_sel
-            {
-                event = PanelEvent::MoveLayerOrder {
-                    layer_id: id,
-                    delta: -1,
+                let footer_btn = |ui: &mut egui::Ui,
+                                  icon: &str,
+                                  tint: Color32,
+                                  enabled: bool,
+                                  tip: String|
+                 -> bool {
+                    let (icon_col, fill, stroke) = if enabled {
+                        (
+                            tint,
+                            theme::bg_control(),
+                            egui::Stroke::new(1.0, theme::border_strong()),
+                        )
+                    } else {
+                        (
+                            theme::icon_disabled(),
+                            theme::bg_input(),
+                            egui::Stroke::new(1.0, theme::border_subtle()),
+                        )
+                    };
+                    let resp = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            ui.add_sized(
+                                btn_sz,
+                                egui::Button::new(
+                                    RichText::new(icon).size(icon_size).color(icon_col),
+                                )
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(egui::CornerRadius::same(7)),
+                            )
+                        })
+                        .inner
+                        .on_hover_text(&tip)
+                        .on_disabled_hover_text(&tip);
+                    enabled && resp.clicked()
                 };
-            }
-            if footer_btn(
-                ui,
-                icons::ARROW_UP,
-                theme::icon_sky(),
-                single_sel.is_some(),
-                tr("panel.layer.move_up_tip"),
-            ) && let Some(id) = single_sel
-            {
-                event = PanelEvent::MoveLayerOrder {
-                    layer_id: id,
-                    delta: 1,
-                };
-            }
-        });
-    });
-    ui.add_space(2.0);
+
+                // Grup Kiri (3 tombol tambah: Impor, Teks, Placeholder)
+                if footer_btn(
+                    ui,
+                    icons::IMAGES,
+                    theme::icon_emerald(),
+                    has_doc,
+                    format!(
+                        "{} ({})",
+                        tr("panel.layer.import_tip"),
+                        ShortcutAction::ImportPhotos.label()
+                    ),
+                ) {
+                    event = PanelEvent::ImportPhotos;
+                }
+                ui.add_space(gap);
+                if footer_btn(
+                    ui,
+                    icons::TEXT_T,
+                    theme::icon_violet(),
+                    has_doc,
+                    format!(
+                        "{} ({})",
+                        tr("panel.layer.text_tip"),
+                        ShortcutAction::ToolText.label()
+                    ),
+                ) {
+                    event = PanelEvent::CreateTextAtCenter;
+                }
+                ui.add_space(gap);
+                if footer_btn(
+                    ui,
+                    icons::IMAGE_SQUARE,
+                    theme::icon_cyan(),
+                    has_doc,
+                    format!(
+                        "{} ({})",
+                        tr("panel.layer.placeholder_tip"),
+                        ShortcutAction::AddPlaceholder.label()
+                    ),
+                ) {
+                    event = PanelEvent::OpenPlaceholderDialog;
+                }
+
+                // Jarak fleksibel di tengah (selalu memisahkan grup kiri & kanan tanpa tabrakan)
+                ui.add_space(center_gap);
+
+                // Grup Kanan (4 tombol urutan & edit: Naik, Turun, Duplikat, Hapus)
+                if footer_btn(
+                    ui,
+                    icons::ARROW_UP,
+                    theme::icon_sky(),
+                    single_sel.is_some(),
+                    tr("panel.layer.move_up_tip"),
+                ) && let Some(id) = single_sel
+                {
+                    event = PanelEvent::MoveLayerOrder {
+                        layer_id: id,
+                        delta: 1,
+                    };
+                }
+                ui.add_space(gap);
+                if footer_btn(
+                    ui,
+                    icons::ARROW_DOWN,
+                    theme::icon_sky(),
+                    single_sel.is_some(),
+                    tr("panel.layer.move_down_tip"),
+                ) && let Some(id) = single_sel
+                {
+                    event = PanelEvent::MoveLayerOrder {
+                        layer_id: id,
+                        delta: -1,
+                    };
+                }
+                ui.add_space(gap);
+                if footer_btn(
+                    ui,
+                    icons::STACK_PLUS,
+                    theme::icon_amber(),
+                    has_sel,
+                    format!(
+                        "{} ({})",
+                        tr("panel.layer.duplicate_tip"),
+                        ShortcutAction::DuplicateLayer.label()
+                    ),
+                ) {
+                    event = PanelEvent::DuplicateSelectedLayers;
+                }
+                ui.add_space(gap);
+                if footer_btn(
+                    ui,
+                    icons::TRASH,
+                    theme::icon_coral(),
+                    has_sel,
+                    format!(
+                        "{} ({})",
+                        tr("panel.layer.delete_tip"),
+                        ShortcutAction::DeleteLayer.label()
+                    ),
+                ) {
+                    event = PanelEvent::DeleteSelectedLayers;
+                }
+            });
+        },
+    );
 
     event
 }
@@ -1676,7 +1982,9 @@ pub fn show_status_bar(
     project_io_busy: bool,
     status_message: Option<&(String, bool)>,
 ) {
-    ui.horizontal(|ui| {
+    const FOOTER_FONT_SIZE: f32 = 11.5;
+
+    ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
 
         let tool_text = if temp_pan_active {
@@ -1725,7 +2033,7 @@ pub fn show_status_bar(
                 active_tool.shortcut().label()
             )
         };
-        ui.label(RichText::new(tool_text).small());
+        ui.label(RichText::new(tool_text).size(FOOTER_FONT_SIZE));
         ui.separator();
 
         if let Some(doc) = document {
@@ -1738,10 +2046,14 @@ pub fn show_status_bar(
                     doc.height_mm(),
                     doc.settings.dpi
                 ))
-                .small(),
+                .size(FOOTER_FONT_SIZE),
             );
         } else {
-            ui.label(RichText::new(tr("panel.status.no_doc")).small().weak());
+            ui.label(
+                RichText::new(tr("panel.status.no_doc"))
+                    .size(FOOTER_FONT_SIZE)
+                    .weak(),
+            );
         }
 
         if printing_busy {
@@ -1749,28 +2061,28 @@ pub fn show_status_bar(
             ui.spinner();
             ui.colored_label(
                 Color32::from_rgb(120, 190, 255),
-                RichText::new(tr("panel.status.printing")).small(),
+                RichText::new(tr("panel.status.printing")).size(FOOTER_FONT_SIZE),
             );
         } else if project_io_busy {
             ui.separator();
             ui.spinner();
             ui.colored_label(
                 Color32::from_rgb(120, 190, 255),
-                RichText::new(tr("panel.status.project_io")).small(),
+                RichText::new(tr("panel.status.project_io")).size(FOOTER_FONT_SIZE),
             );
         } else if exporting_pdf {
             ui.separator();
             ui.spinner();
             ui.colored_label(
                 Color32::from_rgb(120, 190, 255),
-                RichText::new(tr("panel.status.exporting_pdf")).small(),
+                RichText::new(tr("panel.status.exporting_pdf")).size(FOOTER_FONT_SIZE),
             );
         } else if pending_load_jobs > 0 {
             ui.separator();
             ui.spinner();
             ui.colored_label(
                 Color32::from_rgb(120, 190, 255),
-                RichText::new(tr("panel.status.loading")).small(),
+                RichText::new(tr("panel.status.loading")).size(FOOTER_FONT_SIZE),
             );
         } else if let Some((msg, is_error)) = status_message {
             ui.separator();
@@ -1779,7 +2091,7 @@ pub fn show_status_bar(
             } else {
                 Color32::from_rgb(130, 210, 155)
             };
-            ui.colored_label(color, RichText::new(msg).small());
+            ui.colored_label(color, RichText::new(msg).size(FOOTER_FONT_SIZE));
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1790,20 +2102,23 @@ pub fn show_status_bar(
                         tr("panel.status.zoom"),
                         c.zoom_percent()
                     ))
-                    .small()
+                    .size(FOOTER_FONT_SIZE)
                     .monospace(),
                 );
                 ui.separator();
+                let unit_lbl = c.ruler_unit.short_label();
                 if let Some((x_mm, y_mm)) = c.cursor_mm {
-                    ui.label(
-                        RichText::new(format!("X: {x_mm:6.1} mm   Y: {y_mm:6.1} mm"))
-                            .small()
-                            .monospace(),
-                    );
+                    let coord_text = match c.ruler_unit {
+                        RulerUnit::Mm => format!("X: {x_mm:6.1} mm   Y: {y_mm:6.1} mm"),
+                        RulerUnit::Cm => {
+                            format!("X: {:6.2} cm   Y: {:6.2} cm", x_mm / 10.0, y_mm / 10.0)
+                        }
+                    };
+                    ui.label(RichText::new(coord_text).size(FOOTER_FONT_SIZE).monospace());
                 } else {
                     ui.label(
-                        RichText::new("X:    - mm   Y:    - mm")
-                            .small()
+                        RichText::new(format!("X:    - {unit_lbl}   Y:    - {unit_lbl}"))
+                            .size(FOOTER_FONT_SIZE)
                             .weak()
                             .monospace(),
                     );

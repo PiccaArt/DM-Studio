@@ -9,9 +9,8 @@ use crate::core::color::{ColorAdjustments, MAX_ADJUSTMENT, MIN_ADJUSTMENT};
 use crate::core::crop::CropPreset;
 use crate::core::document::{Document, LayerId, MIN_LAYER_MM};
 use crate::core::i18n::tr;
-use crate::core::text::{
-    MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, TextAlign, TextFontFamily, TextLayerData,
-};
+use crate::core::system_fonts::{rescan_system_fonts, system_font_catalog};
+use crate::core::text::{MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, TextAlign, TextLayerData};
 use crate::ui::canvas::{
     CanvasView, ColorSessionState, CropSessionState, FreeTransformState, TextSessionState,
 };
@@ -97,6 +96,39 @@ fn show_move_options(
     ui.separator();
 
     if selected_layers.is_empty() {
+        if ui
+            .add(theme::bar_button(format!(
+                "{} {} ({})",
+                icons::IMAGES,
+                tr("panel.layer.import_tip"),
+                ShortcutAction::ImportPhotos.label()
+            )))
+            .clicked()
+        {
+            event = PanelEvent::ImportPhotos;
+        }
+        if ui
+            .add(theme::bar_button(format!(
+                "{} {} ({})",
+                icons::CLIPBOARD,
+                tr("menu.edit.paste"),
+                ShortcutAction::Paste.label()
+            )))
+            .clicked()
+        {
+            event = PanelEvent::PasteFromClipboard;
+        }
+        if ui
+            .add(theme::bar_button(format!(
+                "{} Placeholder ({})",
+                icons::IMAGE_SQUARE,
+                ShortcutAction::AddPlaceholder.label()
+            )))
+            .clicked()
+        {
+            event = PanelEvent::OpenPlaceholderDialog;
+        }
+        ui.separator();
         ui.label(
             RichText::new(tr("opt.move_hint"))
                 .small()
@@ -765,22 +797,106 @@ fn show_text_options(
         default_style
     };
 
-    // Pilihan Font
+    // 1. Pilihan Font Family Sistem Real-Time (dengan pencarian cepat di dalam dropdown)
+    let catalog = system_font_catalog();
+    let filter_mem_id = ui.scope_id().with("font_family_search_filter");
+    let mut font_filter: String = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<String>(filter_mem_id).unwrap_or_default());
+
     egui::ComboBox::from_id_salt("text_font_family_combo")
-        .width(155.0)
-        .selected_text(style.font_family.label())
+        .width(185.0)
+        .selected_text(&style.font_family)
         .show_ui(ui, |ui| {
-            for &fam in TextFontFamily::all() {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    egui::Vec2::new(142.0, 22.0),
+                    egui::TextEdit::singleline(&mut font_filter).hint_text("Cari font..."),
+                );
                 if ui
-                    .selectable_label(style.font_family == fam, fam.label())
+                    .add(theme::bar_button(icons::ARROWS_CLOCKWISE))
+                    .on_hover_text("Pindai ulang font sistem Windows")
                     .clicked()
                 {
-                    style.font_family = fam;
+                    let _ = rescan_system_fonts();
                 }
-            }
-        });
+            });
+            ui.separator();
 
-    // Ukuran Font (pt)
+            let q = font_filter.trim().to_ascii_lowercase();
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for fam in &catalog.families {
+                        if !q.is_empty() && !fam.name.to_ascii_lowercase().contains(&q) {
+                            continue;
+                        }
+                        let is_selected = style.font_family.eq_ignore_ascii_case(&fam.name);
+                        if ui.selectable_label(is_selected, &fam.name).clicked() {
+                            let target_style = fam
+                                .faces
+                                .iter()
+                                .find(|f| f.style.eq_ignore_ascii_case(&style.font_style))
+                                .or_else(|| {
+                                    let def = fam.default_style();
+                                    fam.faces.iter().find(|f| f.style == def)
+                                })
+                                .or_else(|| fam.faces.first());
+                            if let Some(face) = target_style {
+                                style.apply_font_face(
+                                    face.family.clone(),
+                                    face.style.clone(),
+                                    face.weight,
+                                    face.is_italic,
+                                );
+                            } else {
+                                style.font_family = fam.name.clone();
+                                style.font_style = "Regular".to_owned();
+                            }
+                        }
+                    }
+                });
+        });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(filter_mem_id, font_filter));
+
+    // 2. Kolom Dropdown Font Style Asli di sebelah kanan Font Family (Regular / Bold / Black / Narrow / Italic / ...)
+    let available_faces = catalog
+        .find_family(&style.font_family)
+        .map(|f| f.faces.as_slice())
+        .unwrap_or(&[]);
+    let has_multiple_styles = available_faces.len() > 1;
+    let current_style_label = if available_faces.is_empty() {
+        style.font_style.clone()
+    } else if let Some(exact) = available_faces
+        .iter()
+        .find(|f| f.style.eq_ignore_ascii_case(&style.font_style))
+    {
+        exact.style.clone()
+    } else {
+        available_faces[0].style.clone()
+    };
+
+    ui.add_enabled_ui(has_multiple_styles, |ui| {
+        egui::ComboBox::from_id_salt("text_font_style_combo")
+            .width(136.0)
+            .selected_text(&current_style_label)
+            .show_ui(ui, |ui| {
+                for face in available_faces {
+                    let selected = style.font_style.eq_ignore_ascii_case(&face.style);
+                    if ui.selectable_label(selected, &face.style).clicked() {
+                        style.apply_font_face(
+                            face.family.clone(),
+                            face.style.clone(),
+                            face.weight,
+                            face.is_italic,
+                        );
+                    }
+                }
+            });
+    });
+
+    // 3. Ukuran Font (pt)
     ui.add(
         egui::DragValue::new(&mut style.font_size_pt)
             .speed(0.5)
@@ -788,22 +904,6 @@ fn show_text_options(
             .fixed_decimals(0)
             .suffix(" pt"),
     );
-
-    // Tebal & Miring
-    if ui
-        .selectable_label(style.bold, icons::TEXT_B)
-        .on_hover_text("Tebal (Bold)")
-        .clicked()
-    {
-        style.bold = !style.bold;
-    }
-    if ui
-        .selectable_label(style.italic, icons::TEXT_ITALIC)
-        .on_hover_text("Miring (Italic)")
-        .clicked()
-    {
-        style.italic = !style.italic;
-    }
 
     ui.separator();
 
@@ -875,7 +975,8 @@ fn show_text_options(
 
     // Jika sedang mengedit, sinkronkan style default agar teks berikutnya memakai gaya yang sama
     if let Some(ts) = text_session.as_ref() {
-        default_style.font_family = ts.data.font_family;
+        default_style.font_family = ts.data.font_family.clone();
+        default_style.font_style = ts.data.font_style.clone();
         default_style.font_size_pt = ts.data.font_size_pt;
         default_style.bold = ts.data.bold;
         default_style.italic = ts.data.italic;

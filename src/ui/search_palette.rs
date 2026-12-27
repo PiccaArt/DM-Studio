@@ -947,6 +947,17 @@ pub fn build_search_catalog(ctx: SearchContext) -> Vec<SearchEntry> {
             event: PanelEvent::ToggleTheme,
         },
         SearchEntry {
+            title: tr("tabbar.fullscreen_enter"),
+            category: cat_view.clone(),
+            aliases: "fullscreen layar penuh f11 maximize penuh",
+            icon: icons::CORNERS_OUT,
+            tint: p.icon_sky,
+            shortcut: Some(ShortcutAction::ToggleFullscreen.label()),
+            enabled: true,
+            requires_doc: false,
+            event: PanelEvent::ToggleFullscreen,
+        },
+        SearchEntry {
             title: tr("menu.view.zoom_fit"),
             category: cat_view.clone(),
             aliases: "zoom fit pas layar seluruh kertas",

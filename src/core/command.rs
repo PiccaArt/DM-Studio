@@ -62,6 +62,11 @@ pub enum DocumentCommand {
     MoveLayerOrder { layer_id: LayerId, delta: isize },
     /// Memindahkan layer langsung ke paling atas (`to_top = true`) atau paling bawah (`to_top = false`).
     MoveLayerOrderExtreme { layer_id: LayerId, to_top: bool },
+    /// Memindahkan satu atau beberapa layer sekaligus ke posisi slot target (`0..=layers.len()` sebelum penghapusan).
+    ReorderLayers {
+        layer_ids: Vec<LayerId>,
+        insert_index: usize,
+    },
     /// Memutar satu atau beberapa layer secara non-destruktif (`quarter_cw`: 1=90° CW, 2=180°, 3=90° CCW).
     RotateLayers {
         layer_ids: Vec<LayerId>,
@@ -169,6 +174,7 @@ impl DocumentCommand {
             Self::MoveLayerOrder { .. } => "Ubah Urutan Layer",
             Self::MoveLayerOrderExtreme { to_top: true, .. } => "Bawa Layer ke Paling Atas",
             Self::MoveLayerOrderExtreme { to_top: false, .. } => "Kirim Layer ke Paling Bawah",
+            Self::ReorderLayers { .. } => "Geser Urutan Layer",
             Self::RotateLayers { quarter_cw: 1, .. } => "Putar 90° Kanan",
             Self::RotateLayers { quarter_cw: 2, .. } => "Putar 180°",
             Self::RotateLayers { quarter_cw: 3, .. } => "Putar 90° Kiri",
@@ -643,6 +649,76 @@ impl CommandManager {
                 let layer = document.layers.remove(idx);
                 document.layers.insert(target_idx, layer);
                 Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::ReorderLayers {
+                layer_ids,
+                insert_index,
+            } => {
+                let moving_set: std::collections::HashSet<LayerId> =
+                    layer_ids.iter().copied().collect();
+                if moving_set.is_empty() {
+                    return Err(DocumentError::LayerNotFound);
+                }
+
+                let clamped_slot = insert_index.min(document.layers.len());
+                let moved_before = document
+                    .layers
+                    .iter()
+                    .take(clamped_slot)
+                    .filter(|l| moving_set.contains(&l.id))
+                    .count();
+                let adjusted_insert = clamped_slot.saturating_sub(moved_before);
+
+                let mut moving_ids = Vec::new();
+                let mut remaining_ids = Vec::with_capacity(document.layers.len());
+                for layer in &document.layers {
+                    if moving_set.contains(&layer.id) {
+                        moving_ids.push(layer.id);
+                    } else {
+                        remaining_ids.push(layer.id);
+                    }
+                }
+                if moving_ids.is_empty() {
+                    return Err(DocumentError::LayerNotFound);
+                }
+
+                let mut proposed_ids = Vec::with_capacity(document.layers.len());
+                proposed_ids.extend_from_slice(&remaining_ids[..adjusted_insert]);
+                proposed_ids.extend_from_slice(&moving_ids);
+                proposed_ids.extend_from_slice(&remaining_ids[adjusted_insert..]);
+
+                let unchanged = document
+                    .layers
+                    .iter()
+                    .map(|l| l.id)
+                    .eq(proposed_ids.iter().copied());
+                if unchanged {
+                    return Ok(CommandOutcome {
+                        label,
+                        focus_layers: moving_ids,
+                    });
+                }
+
+                self.record_before_mutation(document.clone(), label);
+                let mut moved_layers = Vec::with_capacity(moving_ids.len());
+                let mut kept_layers = Vec::with_capacity(remaining_ids.len());
+                for layer in document.layers.drain(..) {
+                    if moving_set.contains(&layer.id) {
+                        moved_layers.push(layer);
+                    } else {
+                        kept_layers.push(layer);
+                    }
+                }
+                let mut final_layers = Vec::with_capacity(moved_layers.len() + kept_layers.len());
+                final_layers.extend(kept_layers.drain(..adjusted_insert));
+                final_layers.extend(moved_layers);
+                final_layers.extend(kept_layers);
+                document.layers = final_layers;
+
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: moving_ids,
+                })
             }
             DocumentCommand::ApplyLayerCrop {
                 layer_id,
@@ -1852,5 +1928,72 @@ mod tests {
         assert!((layer.width_mm - 60.0).abs() < 1e-6);
         assert!((layer.height_mm - 40.0).abs() < 1e-6);
         assert!(layer.crop.is_full());
+    }
+
+    #[test]
+    fn drag_reorder_layer_tunggal_dan_multi_layer_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        // Tambahkan 4 layer: A (0), B (1), C (2), D (3)
+        let mut ids = Vec::new();
+        for name in ["A", "B", "C", "D"] {
+            let out = manager
+                .execute(
+                    &mut doc,
+                    DocumentCommand::AddImageLayers {
+                        items: vec![dummy_loaded_image(name, 200, 200)],
+                        anchor_center_mm: None,
+                    },
+                )
+                .expect("tambah layer harus sukses");
+            ids.push(out.focus_layers[0]);
+        }
+        let [a, b, c, d] = [ids[0], ids[1], ids[2], ids[3]];
+
+        // 1) Geser A (paling bawah) ke paling atas (insert_index = 4)
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::ReorderLayers {
+                    layer_ids: vec![a],
+                    insert_index: 4,
+                },
+            )
+            .expect("reorder ke atas harus sukses");
+        let order: Vec<LayerId> = doc.layers.iter().map(|l| l.id).collect();
+        assert_eq!(order, vec![b, c, d, a]);
+
+        // 2) Geser A & C sekaligus ke paling bawah (insert_index = 0), urutan relatif C di atas A terjaga (C dulu lalu A -> [c, a, b, d])
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::ReorderLayers {
+                    layer_ids: vec![a, c],
+                    insert_index: 0,
+                },
+            )
+            .expect("reorder multi-layer harus sukses");
+        let order2: Vec<LayerId> = doc.layers.iter().map(|l| l.id).collect();
+        assert_eq!(order2, vec![c, a, b, d]);
+
+        // 3) Undo mengembalikan tepat ke [b, c, d, a], Undo lagi ke [a, b, c, d]
+        assert_eq!(manager.undo(&mut doc), Some("Geser Urutan Layer"));
+        assert_eq!(
+            doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(),
+            vec![b, c, d, a]
+        );
+        assert_eq!(manager.undo(&mut doc), Some("Geser Urutan Layer"));
+        assert_eq!(
+            doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(),
+            vec![a, b, c, d]
+        );
+
+        // 4) Redo mengembalikan ke [b, c, d, a]
+        assert_eq!(manager.redo(&mut doc), Some("Geser Urutan Layer"));
+        assert_eq!(
+            doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(),
+            vec![b, c, d, a]
+        );
     }
 }

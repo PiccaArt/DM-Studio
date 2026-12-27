@@ -16,19 +16,26 @@ use crate::ui::theme;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelId {
     Toolbox,
+    ColorHistogram,
     DocumentBox,
     LayerBox,
 }
 
 impl PanelId {
-    pub const ALL: [Self; 3] = [Self::Toolbox, Self::DocumentBox, Self::LayerBox];
+    pub const ALL: [Self; 4] = [
+        Self::Toolbox,
+        Self::ColorHistogram,
+        Self::DocumentBox,
+        Self::LayerBox,
+    ];
 
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
             Self::Toolbox => 0,
-            Self::DocumentBox => 1,
-            Self::LayerBox => 2,
+            Self::ColorHistogram => 1,
+            Self::DocumentBox => 2,
+            Self::LayerBox => 3,
         }
     }
 
@@ -43,6 +50,7 @@ impl PanelId {
     pub fn header_caps(self) -> String {
         match self {
             Self::Toolbox => tr("panel.toolbox"),
+            Self::ColorHistogram => tr("panel.color_histogram"),
             Self::DocumentBox => tr("panel.document"),
             Self::LayerBox => tr("panel.layers"),
         }
@@ -52,6 +60,7 @@ impl PanelId {
     pub const fn icon(self) -> &'static str {
         match self {
             Self::Toolbox => icons::WRENCH,
+            Self::ColorHistogram => icons::PALETTE,
             Self::DocumentBox => icons::SLIDERS_HORIZONTAL,
             Self::LayerBox => icons::STACK,
         }
@@ -61,7 +70,8 @@ impl PanelId {
     pub const fn default_floating_size(self) -> Vec2 {
         match self {
             Self::Toolbox => Vec2::new(114.0, 420.0),
-            Self::DocumentBox => Vec2::new(280.0, 250.0),
+            Self::ColorHistogram => Vec2::new(290.0, 240.0),
+            Self::DocumentBox => Vec2::new(280.0, 230.0),
             Self::LayerBox => Vec2::new(280.0, 390.0),
         }
     }
@@ -70,6 +80,7 @@ impl PanelId {
     pub const fn min_floating_size(self) -> Vec2 {
         match self {
             Self::Toolbox => Vec2::new(56.0, 180.0),
+            Self::ColorHistogram => Vec2::new(235.0, 200.0),
             Self::DocumentBox => Vec2::new(230.0, 160.0),
             Self::LayerBox => Vec2::new(235.0, 210.0),
         }
@@ -128,7 +139,7 @@ pub enum PanelHeaderAction {
 /// Pengelola tata letak seluruh kotak panel modular di DM Studio.
 #[derive(Debug, Clone)]
 pub struct WorkspaceLayout {
-    pub panels: [PanelState; 3],
+    pub panels: [PanelState; 4],
     /// Mode tampilan Kotak Alat (bawaan: 2 kolom rapi seperti referensi `TOOLS`, bisa ubah ke 1 kolom).
     pub toolbar_two_columns: bool,
     pub dragging: Option<DraggingPanel>,
@@ -150,7 +161,7 @@ impl Default for WorkspaceLayout {
                     },
                     last_dock_side: DockSide::Left,
                 },
-                // 1: DocumentBox -> Dock Kanan (Atas)
+                // 1: ColorHistogram -> Dock Kanan (Atas, bawaan studio profesional)
                 PanelState {
                     visible: true,
                     collapsed: false,
@@ -160,9 +171,9 @@ impl Default for WorkspaceLayout {
                     },
                     last_dock_side: DockSide::Right,
                 },
-                // 2: LayerBox -> Dock Kanan (Bawah)
+                // 2: DocumentBox -> Opsional (tersembunyi bawaan, bisa diaktifkan lewat menu Jendela)
                 PanelState {
-                    visible: true,
+                    visible: false,
                     collapsed: false,
                     placement: PanelPlacement::Docked {
                         side: DockSide::Right,
@@ -170,10 +181,25 @@ impl Default for WorkspaceLayout {
                     },
                     last_dock_side: DockSide::Right,
                 },
+                // 3: LayerBox -> Dock Kanan (Bawah)
+                PanelState {
+                    visible: true,
+                    collapsed: false,
+                    placement: PanelPlacement::Docked {
+                        side: DockSide::Right,
+                        order: 2,
+                    },
+                    last_dock_side: DockSide::Right,
+                },
             ],
             toolbar_two_columns: true,
             dragging: None,
-            floating_z_order: vec![PanelId::Toolbox, PanelId::DocumentBox, PanelId::LayerBox],
+            floating_z_order: vec![
+                PanelId::Toolbox,
+                PanelId::ColorHistogram,
+                PanelId::DocumentBox,
+                PanelId::LayerBox,
+            ],
         }
     }
 }
@@ -273,7 +299,8 @@ impl WorkspaceLayout {
                 let center = screen_rect.center() - size * 0.5;
                 let offset = match id {
                     PanelId::Toolbox => Vec2::new(-180.0, -40.0),
-                    PanelId::DocumentBox => Vec2::new(60.0, -90.0),
+                    PanelId::ColorHistogram => Vec2::new(60.0, -110.0),
+                    PanelId::DocumentBox => Vec2::new(60.0, -60.0),
                     PanelId::LayerBox => Vec2::new(100.0, 20.0),
                 };
                 let pos = clamp_floating_pos(center + offset, size, screen_rect);
@@ -282,7 +309,11 @@ impl WorkspaceLayout {
             }
             PanelPlacement::Floating { .. } => {
                 let target_side = self.state(id).last_dock_side;
-                let insert_at = if id == PanelId::DocumentBox { 0 } else { 99 };
+                let insert_at = match id {
+                    PanelId::ColorHistogram => 0,
+                    PanelId::DocumentBox => 1,
+                    _ => 99,
+                };
                 self.dock_panel(id, target_side, insert_at);
             }
         }

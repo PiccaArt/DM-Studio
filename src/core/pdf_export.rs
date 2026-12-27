@@ -23,7 +23,8 @@ use crate::core::color::apply_color_adjustments_rgba;
 use crate::core::crop::CropRect;
 use crate::core::document::{CutMarksSettings, CutMarksStyle, Document, LayerKind};
 use crate::core::image_asset::{ImageAsset, ImageAssetId, ImageOrigin};
-use crate::core::text::{TextAlign, TextFontFamily, TextLayerData};
+use crate::core::system_fonts::system_font_catalog;
+use crate::core::text::{TextAlign, TextLayerData};
 use crate::core::units::mm_to_pt;
 
 /// Opsi ekspor PDF.
@@ -189,7 +190,7 @@ pub fn build_document_pdf_bytes(
         (u8, bool, bool),
     );
     let mut processed_pdf_images: HashMap<ProcessedImageKey, PdfImage> = HashMap::new();
-    let mut font_cache: HashMap<&'static str, Option<Font>> = HashMap::new();
+    let mut font_cache: HashMap<String, Option<Font>> = HashMap::new();
 
     // 1. Gambar semua layer yang terlihat dari bawah ke atas
     for layer in &document.layers {
@@ -403,9 +404,9 @@ fn draw_pdf_text_layer(
     y_pt: f32,
     w_pt: f32,
     text: &TextLayerData,
-    font_cache: &mut HashMap<&'static str, Option<Font>>,
+    font_cache: &mut HashMap<String, Option<Font>>,
 ) {
-    let Some(font) = load_pdf_font(text.font_family, text.bold, text.italic, font_cache) else {
+    let Some(font) = load_pdf_font(&text.font_family, &text.font_style, font_cache) else {
         return;
     };
 
@@ -448,32 +449,36 @@ fn draw_pdf_text_layer(
     }
 }
 
-/// Memuat file font TTF Windows untuk teks vektor di PDF (dengan cache dan fallback aman).
+/// Memuat file font sistem (`.ttf`/`.otf`/`.ttc`) untuk teks vektor di PDF (dengan cache dan fallback aman).
 fn load_pdf_font(
-    family: TextFontFamily,
-    bold: bool,
-    italic: bool,
-    cache: &mut HashMap<&'static str, Option<Font>>,
+    family: &str,
+    style: &str,
+    cache: &mut HashMap<String, Option<Font>>,
 ) -> Option<Font> {
-    let key = family.font_family_key(bold, italic);
-    if let Some(cached) = cache.get(key) {
+    let key = format!("{family}::{style}");
+    if let Some(cached) = cache.get(&key) {
         return cached.clone();
     }
 
-    let fonts_dir = Path::new(r"C:\Windows\Fonts");
     let mut loaded = None;
-
-    for candidate in family
-        .windows_ttf_candidates(bold, italic)
-        .iter()
-        .chain(["arial.ttf", "segoeui.ttf", "tahoma.ttf"].iter())
+    let catalog = system_font_catalog();
+    if let Some(face) = catalog.resolve_face(family, style)
+        && let Ok(bytes) = std::fs::read(&face.path)
+        && let Some(font) = Font::new(bytes.into(), face.face_index)
     {
-        let full = fonts_dir.join(candidate);
-        if let Ok(bytes) = std::fs::read(&full)
-            && let Some(font) = Font::new(bytes.into(), 0)
-        {
-            loaded = Some(font);
-            break;
+        loaded = Some(font);
+    }
+
+    if loaded.is_none() {
+        let fonts_dir = Path::new(r"C:\Windows\Fonts");
+        for candidate in ["arial.ttf", "segoeui.ttf", "tahoma.ttf"] {
+            let full = fonts_dir.join(candidate);
+            if let Ok(bytes) = std::fs::read(&full)
+                && let Some(font) = Font::new(bytes.into(), 0)
+            {
+                loaded = Some(font);
+                break;
+            }
         }
     }
 
