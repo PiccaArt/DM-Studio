@@ -1,0 +1,159 @@
+//! Dialog modal "Tentang DM Studio" (v5.0.1) beserta informasi pengembang,
+//! hak cipta, teknologi, dan lisensi ikon.
+
+use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Stroke, TextureHandle, Vec2};
+use egui_phosphor::regular as icons;
+
+use crate::core::i18n::tr;
+use crate::ui::shortcuts::{ShortcutAction, detect_modal_action};
+use crate::ui::theme;
+
+/// State dialog Tentang DM Studio.
+#[derive(Debug, Default)]
+pub struct AboutDialog {
+    pub open: bool,
+}
+
+impl AboutDialog {
+    /// Membuka dialog Tentang DM Studio.
+    pub fn show_dialog(&mut self) {
+        self.open = true;
+    }
+
+    /// Merender dialog Tentang DM Studio jika sedang terbuka.
+    pub fn show(&mut self, ctx: &egui::Context, app_logo: Option<&TextureHandle>) {
+        if !self.open {
+            return;
+        }
+
+        let modal_action = detect_modal_action(ctx);
+        let mut close_requested = matches!(
+            modal_action,
+            Some(ShortcutAction::Confirm | ShortcutAction::Cancel)
+        );
+
+        let screen_rect = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("about_dialog_backdrop"))
+            .fixed_pos(screen_rect.min)
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(145));
+            });
+
+        let mut window_open = true;
+        egui::Window::new(format!("{}  {}", icons::INFO, tr("about.window_title")))
+            .id(egui::Id::unique("about_dm_studio_window"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([456.0, 0.0])
+            .order(egui::Order::Foreground)
+            .open(&mut window_open)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+
+                // Header Logo + Nama Aplikasi + Badge Versi
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if let Some(logo) = app_logo {
+                        ui.add(
+                            egui::Image::new((logo.id(), Vec2::splat(68.0)))
+                                .corner_radius(CornerRadius::same(12)),
+                        );
+                    }
+                    ui.vertical(|ui| {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("DM Studio")
+                                    .size(20.0)
+                                    .strong()
+                                    .color(theme::text_primary()),
+                            );
+                            theme::draw_tool_badge(ui, "v5.0.1");
+                        });
+                        ui.label(
+                            RichText::new(tr("about.subtitle"))
+                                .size(12.5)
+                                .color(theme::text_secondary()),
+                        );
+                        ui.label(
+                            RichText::new(tr("about.tagline"))
+                                .small()
+                                .color(theme::text_muted()),
+                        );
+                    });
+                });
+
+                ui.separator();
+
+                // Kartu detail informasi pengembang, copyright, dan bahasa
+                egui::Frame::NONE
+                    .fill(theme::bg_input())
+                    .stroke(Stroke::new(1.0, theme::border_subtle()))
+                    .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+                    .inner_margin(14.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        egui::Grid::new("about_info_grid")
+                            .num_columns(2)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                info_row(ui, &tr("about.version"), "v5.0.1");
+                                info_row(
+                                    ui,
+                                    &tr("about.developer"),
+                                    "PT. Diamond Inti Solusindo\nSemarang, Jawa Tengah",
+                                );
+                                info_row(
+                                    ui,
+                                    &tr("about.copyright"),
+                                    "© 2025 - 2026 PT. Diamond Inti Solusindo",
+                                );
+                                info_row(
+                                    ui,
+                                    &tr("about.language"),
+                                    "Rust Native + Antigravity IDE Colab",
+                                );
+                            });
+                    });
+
+                // Catatan lisensi komponen ikon (sesuai aturan proyek)
+                ui.label(
+                    RichText::new(tr("about.license"))
+                        .small()
+                        .color(theme::text_muted()),
+                );
+
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(theme::confirm_button(format!(
+                            "{}  {} ({})",
+                            icons::CHECK,
+                            tr("common.ok"),
+                            ShortcutAction::Confirm.label()
+                        )))
+                        .clicked()
+                    {
+                        close_requested = true;
+                    }
+                });
+            });
+
+        if !window_open || close_requested {
+            self.open = false;
+        }
+    }
+}
+
+fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(RichText::new(label).strong().color(theme::text_secondary()));
+    ui.label(RichText::new(value).color(theme::text_primary()));
+    ui.end_row();
+}

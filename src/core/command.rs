@@ -1,0 +1,1856 @@
+//! Sistem command untuk setiap perubahan pada dokumen dan layer (pondasi undo/redo).
+//! Semua perubahan dokumen wajib melalui `CommandManager`.
+
+use crate::core::color::ColorAdjustments;
+use crate::core::crop::{CropRect, compute_cover_crop_rect};
+use crate::core::document::{
+    CutMarksSettings, Document, DocumentError, DocumentSettings, Layer, LayerId, LayerKind,
+    MIN_LAYER_MM,
+};
+use crate::core::image_asset::{ImageAsset, LoadedImageData, compute_initial_layer_rect_mm};
+use crate::core::layout::LayerAlignment;
+use crate::core::text::TextLayerData;
+
+/// Perintah yang dapat mengubah isi atau pengaturan dokumen.
+#[derive(Debug, Clone)]
+pub enum DocumentCommand {
+    /// Membuat dokumen baru yang menggantikan dokumen aktif.
+    #[allow(dead_code)]
+    CreateNewDocument(DocumentSettings),
+    /// Memperbarui pengaturan kertas, orientasi, margin, atau DPI dokumen aktif.
+    UpdateDocumentSettings(DocumentSettings),
+    /// Menambahkan satu atau beberapa gambar sebagai layer baru di kertas.
+    AddImageLayers {
+        items: Vec<LoadedImageData>,
+        anchor_center_mm: Option<(f64, f64)>,
+    },
+    /// Menempel salinan satu atau beberapa layer internal (dari Ctrl+C / Ctrl+X).
+    PasteCopiedLayers {
+        layers: Vec<Layer>,
+        assets: Vec<ImageAsset>,
+    },
+    /// Menghapus satu atau beberapa layer sekaligus dalam 1 langkah Undo.
+    RemoveLayers { layer_ids: Vec<LayerId> },
+    /// Memindahkan & mengubah ukuran satu layer dalam satuan milimeter.
+    TransformLayer {
+        layer_id: LayerId,
+        x_mm: f64,
+        y_mm: f64,
+        width_mm: f64,
+        height_mm: f64,
+    },
+    /// Menggeser satu atau beberapa layer sekaligus sebesar `(dx_mm, dy_mm)` dalam 1 langkah Undo.
+    MoveLayersDelta {
+        layer_ids: Vec<LayerId>,
+        dx_mm: f64,
+        dy_mm: f64,
+    },
+    /// Menduplikasi satu atau beberapa layer terpilih sekaligus dalam 1 langkah Undo.
+    DuplicateLayers { layer_ids: Vec<LayerId> },
+    /// Mengubah visibilitas layer (tampil / tersembunyi).
+    SetLayerVisibility { layer_id: LayerId, visible: bool },
+    /// Mengubah status kunci layer.
+    SetLayerLocked { layer_id: LayerId, locked: bool },
+    /// Mengubah kunci rasio aspek layer.
+    SetLayerKeepAspect {
+        layer_id: LayerId,
+        keep_aspect: bool,
+    },
+    /// Mengganti nama layer.
+    RenameLayer { layer_id: LayerId, new_name: String },
+    /// Mengubah urutan tumpukan layer (`delta > 0` naik ke atas, `delta < 0` turun ke bawah).
+    MoveLayerOrder { layer_id: LayerId, delta: isize },
+    /// Memindahkan layer langsung ke paling atas (`to_top = true`) atau paling bawah (`to_top = false`).
+    MoveLayerOrderExtreme { layer_id: LayerId, to_top: bool },
+    /// Memutar satu atau beberapa layer secara non-destruktif (`quarter_cw`: 1=90° CW, 2=180°, 3=90° CCW).
+    RotateLayers {
+        layer_ids: Vec<LayerId>,
+        quarter_cw: u8,
+    },
+    /// Membalik satu atau beberapa layer secara non-destruktif (horizontal / vertikal).
+    FlipLayers {
+        layer_ids: Vec<LayerId>,
+        horizontal: bool,
+    },
+    /// Meratakan satu atau beberapa layer terpilih sekaligus dalam 1 langkah Undo.
+    AlignLayers {
+        placements: Vec<(LayerId, f64, f64)>,
+        alignment: LayerAlignment,
+    },
+    /// Menerapkan crop non-destruktif beserta posisi & ukuran barunya (mm).
+    ApplyLayerCrop {
+        layer_id: LayerId,
+        crop: CropRect,
+        x_mm: f64,
+        y_mm: f64,
+        width_mm: f64,
+        height_mm: f64,
+    },
+    /// Mengembalikan foto ke kondisi utuh (tanpa crop).
+    ResetLayerCrop {
+        layer_id: LayerId,
+        x_mm: f64,
+        y_mm: f64,
+        width_mm: f64,
+        height_mm: f64,
+    },
+    /// Mengatur penyesuaian Kecerahan, Kontras, dan Saturasi layer secara non-destruktif.
+    SetLayerColorAdjustments {
+        layer_id: LayerId,
+        color: ColorAdjustments,
+    },
+    /// Menambahkan layer teks baru ke kertas.
+    AddTextLayer {
+        text: TextLayerData,
+        x_mm: f64,
+        y_mm: f64,
+        width_mm: f64,
+        height_mm: f64,
+    },
+    /// Memperbarui isi, font, ukuran, warna, atau perataan layer teks.
+    UpdateTextLayer {
+        layer_id: LayerId,
+        text: TextLayerData,
+        width_mm: f64,
+        height_mm: f64,
+    },
+    /// Menerapkan posisi baru banyak layer sekaligus hasil Susun Otomatis.
+    ApplyShelfAutoLayout {
+        placements: Vec<(LayerId, f64, f64)>,
+    },
+    /// Memperbanyak satu layer terpilih menjadi grid dari awal (memindahkan layer asal ke slot 0).
+    ApplyGridRepeatLayer {
+        source_layer_id: LayerId,
+        positions_mm: Vec<(f64, f64)>,
+    },
+    /// Menambahkan salinan duplikat dari layer acuan ke daftar posisi kosong tanpa memindahkan layer asal.
+    AppendGridCopies {
+        source_layer_id: LayerId,
+        new_positions_mm: Vec<(f64, f64)>,
+    },
+    /// Mengubah pengaturan Garis Potong dokumen.
+    SetCutMarks(CutMarksSettings),
+    /// Menambahkan satu atau beberapa bingkai Placeholder foto siap pakai pada posisi tertentu.
+    AddPlaceholderLayers {
+        preset_label: String,
+        width_mm: f64,
+        height_mm: f64,
+        positions_mm: Vec<(f64, f64)>,
+    },
+    /// Mengisi satu bingkai Placeholder dengan foto secara otomatis (auto-crop Cover proporsional).
+    FillPlaceholderWithImage {
+        placeholder_id: LayerId,
+        item: LoadedImageData,
+    },
+    /// Mengosongkan layer foto kembali menjadi bingkai Placeholder dengan ukuran mm yang sama.
+    ClearLayerToPlaceholder {
+        layer_id: LayerId,
+        preset_label: String,
+    },
+}
+
+impl DocumentCommand {
+    /// Nama perintah yang ramah pengguna (untuk riwayat undo/redo).
+    #[must_use]
+    pub const fn description(&self) -> &'static str {
+        match self {
+            Self::CreateNewDocument(_) => "Buat Dokumen Baru",
+            Self::UpdateDocumentSettings(_) => "Ubah Pengaturan Dokumen",
+            Self::AddImageLayers { .. } => "Tambah Layer Foto",
+            Self::PasteCopiedLayers { .. } => "Tempel Layer",
+            Self::RemoveLayers { .. } => "Hapus Layer",
+            Self::TransformLayer { .. } => "Ubah Posisi/Ukuran Layer",
+            Self::MoveLayersDelta { .. } => "Geser Layer",
+            Self::DuplicateLayers { .. } => "Duplikat Layer",
+            Self::SetLayerVisibility { .. } => "Ubah Tampilan Layer",
+            Self::SetLayerLocked { .. } => "Ubah Kunci Layer",
+            Self::SetLayerKeepAspect { .. } => "Ubah Kunci Rasio Layer",
+            Self::RenameLayer { .. } => "Ganti Nama Layer",
+            Self::MoveLayerOrder { .. } => "Ubah Urutan Layer",
+            Self::MoveLayerOrderExtreme { to_top: true, .. } => "Bawa Layer ke Paling Atas",
+            Self::MoveLayerOrderExtreme { to_top: false, .. } => "Kirim Layer ke Paling Bawah",
+            Self::RotateLayers { quarter_cw: 1, .. } => "Putar 90° Kanan",
+            Self::RotateLayers { quarter_cw: 2, .. } => "Putar 180°",
+            Self::RotateLayers { quarter_cw: 3, .. } => "Putar 90° Kiri",
+            Self::RotateLayers { .. } => "Putar Layer",
+            Self::FlipLayers {
+                horizontal: true, ..
+            } => "Balik Horizontal",
+            Self::FlipLayers {
+                horizontal: false, ..
+            } => "Balik Vertikal",
+            Self::AlignLayers { alignment, .. } => alignment.label(),
+            Self::ApplyLayerCrop { .. } => "Crop Foto",
+            Self::ResetLayerCrop { .. } => "Reset Crop Foto",
+            Self::SetLayerColorAdjustments { .. } => "Ubah Kecerahan & Warna",
+            Self::AddTextLayer { .. } => "Tambah Layer Teks",
+            Self::UpdateTextLayer { .. } => "Edit Layer Teks",
+            Self::ApplyShelfAutoLayout { .. } => "Susun Otomatis Layer",
+            Self::ApplyGridRepeatLayer { .. } => "Perbanyak Grid Foto",
+            Self::AppendGridCopies { .. } => "Lanjut Duplikat di Ruang Kosong",
+            Self::SetCutMarks(_) => "Ubah Garis Potong",
+            Self::AddPlaceholderLayers { .. } => "Tambah Placeholder Foto",
+            Self::FillPlaceholderWithImage { .. } => "Isi Placeholder dengan Foto",
+            Self::ClearLayerToPlaceholder { .. } => "Kosongkan Jadi Placeholder",
+        }
+    }
+}
+
+/// Hasil sukses dari eksekusi command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutcome {
+    pub label: &'static str,
+    /// Daftar layer yang sebaiknya menjadi fokus/terpilih setelah command selesai.
+    pub focus_layers: Vec<LayerId>,
+}
+
+impl CommandOutcome {
+    fn none(label: &'static str) -> Self {
+        Self {
+            label,
+            focus_layers: Vec::new(),
+        }
+    }
+
+    fn single(label: &'static str, id: LayerId) -> Self {
+        Self {
+            label,
+            focus_layers: vec![id],
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HistoryEntry {
+    snapshot: Document,
+    label: &'static str,
+    revision: u64,
+}
+
+/// Pengelola eksekusi command beserta riwayat undo/redo dan pelacakan status simpan (dirty).
+#[derive(Debug, Clone)]
+pub struct CommandManager {
+    undo_stack: Vec<HistoryEntry>,
+    redo_stack: Vec<HistoryEntry>,
+    max_history: usize,
+    current_revision: u64,
+    saved_revision: u64,
+    next_revision: u64,
+}
+
+impl Default for CommandManager {
+    fn default() -> Self {
+        Self::new(50)
+    }
+}
+
+impl CommandManager {
+    /// Membuat `CommandManager` dengan batas maksimum langkah riwayat.
+    #[must_use]
+    pub const fn new(max_history: usize) -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_history,
+            current_revision: 0,
+            saved_revision: 0,
+            next_revision: 1,
+        }
+    }
+
+    /// Menandai keadaan dokumen saat ini sebagai sudah tersimpan.
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.current_revision;
+    }
+
+    /// Mengosongkan riwayat dan menandai dokumen sebagai bersih (misal saat membuka proyek baru).
+    pub fn reset_clean(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.current_revision = self.alloc_revision();
+        self.saved_revision = self.current_revision;
+    }
+
+    /// Apakah dokumen memiliki perubahan yang belum disimpan.
+    #[must_use]
+    pub const fn is_dirty(&self) -> bool {
+        self.current_revision != self.saved_revision
+    }
+
+    /// Nama aksi yang akan dibatalkan jika Undo ditekan.
+    #[must_use]
+    pub fn undo_label(&self) -> Option<&'static str> {
+        self.undo_stack.last().map(|e| e.label)
+    }
+
+    /// Nama aksi yang akan diulangi jika Redo ditekan.
+    #[must_use]
+    pub fn redo_label(&self) -> Option<&'static str> {
+        self.redo_stack.last().map(|e| e.label)
+    }
+
+    fn alloc_revision(&mut self) -> u64 {
+        let rev = self.next_revision;
+        self.next_revision = self.next_revision.wrapping_add(1);
+        rev
+    }
+
+    fn record_before_mutation(&mut self, snapshot: Document, label: &'static str) {
+        let prev_rev = self.current_revision;
+        self.push_undo(HistoryEntry {
+            snapshot,
+            label,
+            revision: prev_rev,
+        });
+        self.current_revision = self.alloc_revision();
+        self.redo_stack.clear();
+    }
+
+    /// Menjalankan command pada dokumen. Jika validasi gagal, dokumen tidak berubah.
+    pub fn execute(
+        &mut self,
+        document: &mut Document,
+        command: DocumentCommand,
+    ) -> Result<CommandOutcome, DocumentError> {
+        let label = command.description();
+        match command {
+            DocumentCommand::CreateNewDocument(settings) => {
+                let new_doc = Document::new(settings)?;
+                *document = new_doc;
+                self.reset_clean();
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::UpdateDocumentSettings(mut settings) => {
+                settings.validate()?;
+                if settings.name.trim().is_empty() {
+                    settings.name = document.settings.name.clone();
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.settings = settings;
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::AddImageLayers {
+                items,
+                anchor_center_mm,
+            } => {
+                if items.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                let doc_w = document.width_mm();
+                let doc_h = document.height_mm();
+                let area = document.printable_area_mm();
+                let dpi = document.settings.dpi;
+                let mut added_ids = Vec::new();
+
+                for (idx, item) in items.into_iter().enumerate() {
+                    let asset_id = document.alloc_asset_id();
+                    let layer_id = document.alloc_layer_id();
+
+                    let (mut x_mm, mut y_mm, width_mm, height_mm) = compute_initial_layer_rect_mm(
+                        item.original_width_px,
+                        item.original_height_px,
+                        doc_w,
+                        doc_h,
+                        area,
+                        dpi,
+                        anchor_center_mm,
+                    );
+
+                    let cascade = (idx as f64) * 5.0;
+                    x_mm += cascade;
+                    y_mm += cascade;
+
+                    document.assets.insert(
+                        asset_id,
+                        ImageAsset {
+                            id: asset_id,
+                            origin: item.origin,
+                            original_width_px: item.original_width_px,
+                            original_height_px: item.original_height_px,
+                            preview: Some(item.preview),
+                        },
+                    );
+
+                    document.layers.push(Layer {
+                        id: layer_id,
+                        name: item.suggested_name,
+                        kind: LayerKind::Image { asset_id },
+                        visible: true,
+                        locked: false,
+                        keep_aspect_ratio: true,
+                        x_mm,
+                        y_mm,
+                        width_mm,
+                        height_mm,
+                        crop: CropRect::full(),
+                        color: ColorAdjustments::neutral(),
+                        rotation_quarter: 0,
+                        flip_h: false,
+                        flip_v: false,
+                    });
+                    added_ids.push(layer_id);
+                }
+
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: added_ids,
+                })
+            }
+            DocumentCommand::PasteCopiedLayers { layers, assets } => {
+                if layers.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                let mut asset_remap: std::collections::HashMap<
+                    crate::core::image_asset::ImageAssetId,
+                    crate::core::image_asset::ImageAssetId,
+                > = std::collections::HashMap::new();
+
+                for mut copied_asset in assets {
+                    let old_id = copied_asset.id;
+                    let existing_match = document
+                        .assets
+                        .get(&old_id)
+                        .is_some_and(|a| a.origin == copied_asset.origin);
+                    let target_id = if existing_match {
+                        old_id
+                    } else {
+                        let new_asset_id = document.alloc_asset_id();
+                        copied_asset.id = new_asset_id;
+                        document.assets.insert(new_asset_id, copied_asset);
+                        new_asset_id
+                    };
+                    asset_remap.insert(old_id, target_id);
+                }
+
+                let mut pasted_ids = Vec::with_capacity(layers.len());
+                for mut layer in layers {
+                    let new_id = document.alloc_layer_id();
+                    if let LayerKind::Image { asset_id } = layer.kind
+                        && let Some(&mapped_id) = asset_remap.get(&asset_id)
+                    {
+                        layer.kind = LayerKind::Image {
+                            asset_id: mapped_id,
+                        };
+                    }
+                    layer.id = new_id;
+                    layer.locked = false;
+                    layer.visible = true;
+                    layer.x_mm += 5.0;
+                    layer.y_mm += 5.0;
+                    if !layer.name.ends_with(" (Salinan)") {
+                        layer.name.push_str(" (Salinan)");
+                    }
+                    document.layers.push(layer);
+                    pasted_ids.push(new_id);
+                }
+
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: pasted_ids,
+                })
+            }
+            DocumentCommand::RemoveLayers { layer_ids } => {
+                let to_remove: std::collections::HashSet<LayerId> = layer_ids.into_iter().collect();
+                let any_exists = document.layers.iter().any(|l| to_remove.contains(&l.id));
+                if !any_exists {
+                    return Err(DocumentError::LayerNotFound);
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.layers.retain(|l| !to_remove.contains(&l.id));
+
+                let next_focus = document.layers.last().map(|l| l.id);
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: next_focus.into_iter().collect(),
+                })
+            }
+            DocumentCommand::TransformLayer {
+                layer_id,
+                x_mm,
+                y_mm,
+                width_mm,
+                height_mm,
+            } => {
+                if !x_mm.is_finite()
+                    || !y_mm.is_finite()
+                    || !width_mm.is_finite()
+                    || !height_mm.is_finite()
+                    || width_mm < MIN_LAYER_MM
+                    || height_mm < MIN_LAYER_MM
+                {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                let current = &document.layers[idx];
+                if (current.x_mm - x_mm).abs() < 1e-6
+                    && (current.y_mm - y_mm).abs() < 1e-6
+                    && (current.width_mm - width_mm).abs() < 1e-6
+                    && (current.height_mm - height_mm).abs() < 1e-6
+                {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+
+                self.record_before_mutation(document.clone(), label);
+                let target = &mut document.layers[idx];
+                target.x_mm = x_mm;
+                target.y_mm = y_mm;
+                target.width_mm = width_mm;
+                target.height_mm = height_mm;
+
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::MoveLayersDelta {
+                layer_ids,
+                dx_mm,
+                dy_mm,
+            } => {
+                if !dx_mm.is_finite() || !dy_mm.is_finite() {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                if dx_mm.abs() < 1e-6 && dy_mm.abs() < 1e-6 {
+                    return Ok(CommandOutcome {
+                        label,
+                        focus_layers: layer_ids,
+                    });
+                }
+                let id_set: std::collections::HashSet<LayerId> =
+                    layer_ids.iter().copied().collect();
+                let mut found_any = false;
+                let mut movable_any = false;
+                for l in &document.layers {
+                    if id_set.contains(&l.id) {
+                        found_any = true;
+                        if !l.locked {
+                            movable_any = true;
+                        }
+                    }
+                }
+                if !found_any {
+                    return Err(DocumentError::LayerNotFound);
+                }
+                if !movable_any {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+                for l in &mut document.layers {
+                    if id_set.contains(&l.id) && !l.locked {
+                        l.x_mm += dx_mm;
+                        l.y_mm += dy_mm;
+                    }
+                }
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: layer_ids,
+                })
+            }
+            DocumentCommand::DuplicateLayers { layer_ids } => {
+                let id_set: std::collections::HashSet<LayerId> =
+                    layer_ids.iter().copied().collect();
+                let sources: Vec<Layer> = document
+                    .layers
+                    .iter()
+                    .filter(|l| id_set.contains(&l.id))
+                    .cloned()
+                    .collect();
+                if sources.is_empty() {
+                    return Err(DocumentError::LayerNotFound);
+                }
+                self.record_before_mutation(document.clone(), label);
+                let mut new_ids = Vec::with_capacity(sources.len());
+                for mut cloned in sources {
+                    let new_id = document.alloc_layer_id();
+                    cloned.id = new_id;
+                    cloned.locked = false;
+                    cloned.visible = true;
+                    cloned.x_mm += 5.0;
+                    cloned.y_mm += 5.0;
+                    cloned.name = format!("{} (Duplikat)", cloned.name);
+                    document.layers.push(cloned);
+                    new_ids.push(new_id);
+                }
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: new_ids,
+                })
+            }
+            DocumentCommand::SetLayerVisibility { layer_id, visible } => {
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].visible == visible {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.layers[idx].visible = visible;
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::SetLayerLocked { layer_id, locked } => {
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].locked == locked {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.layers[idx].locked = locked;
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::SetLayerKeepAspect {
+                layer_id,
+                keep_aspect,
+            } => {
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].keep_aspect_ratio == keep_aspect {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.layers[idx].keep_aspect_ratio = keep_aspect;
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::RenameLayer { layer_id, new_name } => {
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                let trimmed = new_name.trim();
+                if trimmed.is_empty() || document.layers[idx].name == trimmed {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.layers[idx].name = trimmed.to_owned();
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::MoveLayerOrder { layer_id, delta } => {
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                let len = document.layers.len() as isize;
+                let target_idx = (idx as isize + delta).clamp(0, (len - 1).max(0)) as usize;
+                if target_idx == idx {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+                self.record_before_mutation(document.clone(), label);
+                let layer = document.layers.remove(idx);
+                document.layers.insert(target_idx, layer);
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::ApplyLayerCrop {
+                layer_id,
+                crop,
+                x_mm,
+                y_mm,
+                width_mm,
+                height_mm,
+            } => {
+                if !crop.is_valid() {
+                    return Err(DocumentError::InvalidCrop);
+                }
+                if !x_mm.is_finite()
+                    || !y_mm.is_finite()
+                    || !width_mm.is_finite()
+                    || !height_mm.is_finite()
+                    || width_mm < MIN_LAYER_MM
+                    || height_mm < MIN_LAYER_MM
+                {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].is_text() {
+                    return Err(DocumentError::UnsupportedForLayerKind);
+                }
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+                let target = &mut document.layers[idx];
+                target.crop = crop.clamped();
+                target.x_mm = x_mm;
+                target.y_mm = y_mm;
+                target.width_mm = width_mm;
+                target.height_mm = height_mm;
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::ResetLayerCrop {
+                layer_id,
+                x_mm,
+                y_mm,
+                width_mm,
+                height_mm,
+            } => {
+                if !x_mm.is_finite()
+                    || !y_mm.is_finite()
+                    || !width_mm.is_finite()
+                    || !height_mm.is_finite()
+                    || width_mm < MIN_LAYER_MM
+                    || height_mm < MIN_LAYER_MM
+                {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].is_text() {
+                    return Err(DocumentError::UnsupportedForLayerKind);
+                }
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+                let target = &mut document.layers[idx];
+                target.crop = CropRect::full();
+                target.x_mm = x_mm;
+                target.y_mm = y_mm;
+                target.width_mm = width_mm;
+                target.height_mm = height_mm;
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::SetLayerColorAdjustments { layer_id, color } => {
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].is_text() {
+                    return Err(DocumentError::UnsupportedForLayerKind);
+                }
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                let clamped = color.clamped();
+                if document.layers[idx].color.cache_key() == clamped.cache_key() {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.layers[idx].color = clamped;
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::AddTextLayer {
+                text,
+                x_mm,
+                y_mm,
+                width_mm,
+                height_mm,
+            } => {
+                if !x_mm.is_finite()
+                    || !y_mm.is_finite()
+                    || !width_mm.is_finite()
+                    || !height_mm.is_finite()
+                    || width_mm < MIN_LAYER_MM
+                    || height_mm < MIN_LAYER_MM
+                {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                let normalized = text.normalized();
+                self.record_before_mutation(document.clone(), label);
+                let layer_id = document.alloc_layer_id();
+                let name = normalized.suggested_layer_name();
+                document.layers.push(Layer {
+                    id: layer_id,
+                    name,
+                    kind: LayerKind::Text(normalized),
+                    visible: true,
+                    locked: false,
+                    keep_aspect_ratio: false,
+                    x_mm,
+                    y_mm,
+                    width_mm,
+                    height_mm,
+                    crop: CropRect::full(),
+                    color: ColorAdjustments::neutral(),
+                    rotation_quarter: 0,
+                    flip_h: false,
+                    flip_v: false,
+                });
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::UpdateTextLayer {
+                layer_id,
+                text,
+                width_mm,
+                height_mm,
+            } => {
+                if !width_mm.is_finite()
+                    || !height_mm.is_finite()
+                    || width_mm < MIN_LAYER_MM
+                    || height_mm < MIN_LAYER_MM
+                {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if !document.layers[idx].is_text() {
+                    return Err(DocumentError::UnsupportedForLayerKind);
+                }
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                let normalized = text.normalized();
+                self.record_before_mutation(document.clone(), label);
+                let target = &mut document.layers[idx];
+                target.name = normalized.suggested_layer_name();
+                target.kind = LayerKind::Text(normalized);
+                target.width_mm = width_mm;
+                target.height_mm = height_mm;
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::ApplyShelfAutoLayout { placements } => {
+                if placements.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+                let mut touched = Vec::new();
+                for (id, x_mm, y_mm) in placements {
+                    if x_mm.is_finite()
+                        && y_mm.is_finite()
+                        && let Some(idx) = document.layer_index(id)
+                        && !document.layers[idx].locked
+                    {
+                        document.layers[idx].x_mm = x_mm;
+                        document.layers[idx].y_mm = y_mm;
+                        touched.push(id);
+                    }
+                }
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: touched,
+                })
+            }
+            DocumentCommand::ApplyGridRepeatLayer {
+                source_layer_id,
+                positions_mm,
+            } => {
+                if positions_mm.is_empty() {
+                    return Ok(CommandOutcome::single(label, source_layer_id));
+                }
+                let Some(src_idx) = document.layer_index(source_layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[src_idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+
+                self.record_before_mutation(document.clone(), label);
+
+                let template = document.layers[src_idx].clone();
+                let base_name = template.name.clone();
+
+                document.layers[src_idx].x_mm = positions_mm[0].0;
+                document.layers[src_idx].y_mm = positions_mm[0].1;
+
+                let mut last_id = source_layer_id;
+                for (i, &(x_mm, y_mm)) in positions_mm.iter().enumerate().skip(1) {
+                    let new_id = document.alloc_layer_id();
+                    let mut dup = template.clone();
+                    dup.id = new_id;
+                    dup.name = format!("{base_name} #{}", i + 1);
+                    dup.locked = false;
+                    dup.visible = true;
+                    dup.x_mm = x_mm;
+                    dup.y_mm = y_mm;
+                    document.layers.push(dup);
+                    last_id = new_id;
+                }
+
+                Ok(CommandOutcome::single(label, last_id))
+            }
+            DocumentCommand::AppendGridCopies {
+                source_layer_id,
+                new_positions_mm,
+            } => {
+                if new_positions_mm.is_empty() {
+                    return Ok(CommandOutcome::single(label, source_layer_id));
+                }
+                let Some(src_idx) = document.layer_index(source_layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[src_idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+
+                self.record_before_mutation(document.clone(), label);
+
+                let template = document.layers[src_idx].clone();
+                let base_name = strip_copy_number_suffix(&template.name);
+                let start_num = document.layers.len() + 1;
+
+                let mut last_id = source_layer_id;
+                for (i, &(x_mm, y_mm)) in new_positions_mm.iter().enumerate() {
+                    let new_id = document.alloc_layer_id();
+                    let mut dup = template.clone();
+                    dup.id = new_id;
+                    dup.name = format!("{base_name} #{}", start_num + i);
+                    dup.locked = false;
+                    dup.visible = true;
+                    dup.x_mm = x_mm;
+                    dup.y_mm = y_mm;
+                    document.layers.push(dup);
+                    last_id = new_id;
+                }
+
+                Ok(CommandOutcome::single(label, last_id))
+            }
+            DocumentCommand::MoveLayerOrderExtreme { layer_id, to_top } => {
+                let Some(cur_idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                let target_idx = if to_top {
+                    document.layers.len().saturating_sub(1)
+                } else {
+                    0
+                };
+                if cur_idx == target_idx {
+                    return Ok(CommandOutcome::single(label, layer_id));
+                }
+                self.record_before_mutation(document.clone(), label);
+                let item = document.layers.remove(cur_idx);
+                document.layers.insert(target_idx, item);
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::RotateLayers {
+                layer_ids,
+                quarter_cw,
+            } => {
+                let q = quarter_cw % 4;
+                if q == 0 || layer_ids.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                let mut targets = Vec::new();
+                for &id in &layer_ids {
+                    if let Some(layer) = document.layer_by_id(id)
+                        && !layer.locked
+                        && !targets.contains(&id)
+                    {
+                        targets.push(id);
+                    }
+                }
+                if targets.is_empty() {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+                for &id in &targets {
+                    if let Some(layer) = document.layer_by_id_mut(id) {
+                        layer.apply_rotate_quarter(q);
+                    }
+                }
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: targets,
+                })
+            }
+            DocumentCommand::FlipLayers {
+                layer_ids,
+                horizontal,
+            } => {
+                if layer_ids.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                let mut targets = Vec::new();
+                for &id in &layer_ids {
+                    if let Some(layer) = document.layer_by_id(id)
+                        && !layer.locked
+                        && !targets.contains(&id)
+                    {
+                        targets.push(id);
+                    }
+                }
+                if targets.is_empty() {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+                for &id in &targets {
+                    if let Some(layer) = document.layer_by_id_mut(id) {
+                        if horizontal {
+                            layer.apply_flip_h();
+                        } else {
+                            layer.apply_flip_v();
+                        }
+                    }
+                }
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: targets,
+                })
+            }
+            DocumentCommand::AlignLayers { placements, .. } => {
+                if placements.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                let mut valid = Vec::new();
+                for &(id, nx, ny) in &placements {
+                    if nx.is_finite()
+                        && ny.is_finite()
+                        && let Some(layer) = document.layer_by_id(id)
+                        && !layer.locked
+                        && ((layer.x_mm - nx).abs() > 1e-4 || (layer.y_mm - ny).abs() > 1e-4)
+                    {
+                        valid.push((id, nx, ny));
+                    }
+                }
+                if valid.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+                let mut focused = Vec::with_capacity(valid.len());
+                for (id, nx, ny) in valid {
+                    if let Some(layer) = document.layer_by_id_mut(id) {
+                        layer.x_mm = nx;
+                        layer.y_mm = ny;
+                        focused.push(id);
+                    }
+                }
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: focused,
+                })
+            }
+            DocumentCommand::SetCutMarks(mut cut_marks) => {
+                cut_marks.mark_length_mm = if cut_marks.mark_length_mm.is_finite() {
+                    cut_marks.mark_length_mm.clamp(1.0, 15.0)
+                } else {
+                    3.0
+                };
+                cut_marks.line_width_pt = if cut_marks.line_width_pt.is_finite() {
+                    cut_marks.line_width_pt.clamp(0.2, 3.0)
+                } else {
+                    0.5
+                };
+                if document.cut_marks == cut_marks {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.cut_marks = cut_marks;
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::AddPlaceholderLayers {
+                preset_label,
+                width_mm,
+                height_mm,
+                positions_mm,
+            } => {
+                if !width_mm.is_finite()
+                    || !height_mm.is_finite()
+                    || width_mm < MIN_LAYER_MM
+                    || height_mm < MIN_LAYER_MM
+                    || positions_mm.is_empty()
+                {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                let clean_label = if preset_label.trim().is_empty() {
+                    format!("{width_mm:.0}×{height_mm:.0} mm")
+                } else {
+                    preset_label.trim().to_owned()
+                };
+                let existing_count = document
+                    .layers
+                    .iter()
+                    .filter(|l| l.is_placeholder())
+                    .count();
+                let mut added_ids = Vec::with_capacity(positions_mm.len());
+
+                for (idx, &(x_mm, y_mm)) in positions_mm.iter().enumerate() {
+                    let layer_id = document.alloc_layer_id();
+                    let name = if positions_mm.len() == 1 && existing_count == 0 {
+                        format!("Slot {clean_label}")
+                    } else {
+                        format!("Slot {clean_label} #{}", existing_count + idx + 1)
+                    };
+                    document.layers.push(Layer {
+                        id: layer_id,
+                        name,
+                        kind: LayerKind::Placeholder {
+                            preset_label: clean_label.clone(),
+                        },
+                        visible: true,
+                        locked: false,
+                        keep_aspect_ratio: true,
+                        x_mm,
+                        y_mm,
+                        width_mm,
+                        height_mm,
+                        crop: CropRect::full(),
+                        color: ColorAdjustments::neutral(),
+                        rotation_quarter: 0,
+                        flip_h: false,
+                        flip_v: false,
+                    });
+                    added_ids.push(layer_id);
+                }
+
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: added_ids,
+                })
+            }
+            DocumentCommand::FillPlaceholderWithImage {
+                placeholder_id,
+                item,
+            } => {
+                let Some(idx) = document.layer_index(placeholder_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                let slot_w = document.layers[idx].width_mm;
+                let slot_h = document.layers[idx].height_mm;
+                let slot_rot = document.layers[idx].rotation_quarter % 4;
+                let slot_flip_h = document.layers[idx].flip_h;
+                let slot_flip_v = document.layers[idx].flip_v;
+                let preset_tag = document.layers[idx].placeholder_label().map(str::to_owned);
+
+                // Jika Placeholder sudah diputar 90°/270°, foto yang masuk otomatis ikut berputar
+                // menyesuaikan orientasi Placeholder agar tidak terpotong. Karena pipeline render
+                // melakukan Crop dulu baru kemudian Rotasi, target rasio crop memakai ukuran slot
+                // sebelum diputar.
+                let (crop_target_w, crop_target_h) = if slot_rot % 2 == 1 {
+                    (slot_h, slot_w)
+                } else {
+                    (slot_w, slot_h)
+                };
+
+                let asset_id = document.alloc_asset_id();
+                let cover_crop = compute_cover_crop_rect(
+                    item.original_width_px,
+                    item.original_height_px,
+                    crop_target_w,
+                    crop_target_h,
+                );
+                document.assets.insert(
+                    asset_id,
+                    ImageAsset {
+                        id: asset_id,
+                        origin: item.origin,
+                        original_width_px: item.original_width_px,
+                        original_height_px: item.original_height_px,
+                        preview: Some(item.preview),
+                    },
+                );
+
+                let layer = &mut document.layers[idx];
+                layer.kind = LayerKind::Image { asset_id };
+                layer.crop = cover_crop;
+                layer.color = ColorAdjustments::neutral();
+                layer.rotation_quarter = slot_rot;
+                layer.flip_h = slot_flip_h;
+                layer.flip_v = slot_flip_v;
+                layer.keep_aspect_ratio = true;
+                layer.name = match preset_tag {
+                    Some(tag) => format!("{} ({tag})", item.suggested_name),
+                    None => item.suggested_name,
+                };
+
+                Ok(CommandOutcome::single(label, placeholder_id))
+            }
+            DocumentCommand::ClearLayerToPlaceholder {
+                layer_id,
+                preset_label,
+            } => {
+                let Some(idx) = document.layer_index(layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                let layer = &mut document.layers[idx];
+                let clean_label = if preset_label.trim().is_empty() {
+                    format!("{:.0}×{:.0} mm", layer.width_mm, layer.height_mm)
+                } else {
+                    preset_label.trim().to_owned()
+                };
+                layer.kind = LayerKind::Placeholder {
+                    preset_label: clean_label.clone(),
+                };
+                layer.name = format!("Slot {clean_label}");
+                layer.crop = CropRect::full();
+                layer.color = ColorAdjustments::neutral();
+                layer.rotation_quarter %= 4;
+                layer.flip_h = false;
+                layer.flip_v = false;
+
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+        }
+    }
+
+    /// Membatalkan perubahan terakhir (Undo). Mengembalikan nama perintah jika berhasil.
+    pub fn undo(&mut self, document: &mut Document) -> Option<&'static str> {
+        let entry = self.undo_stack.pop()?;
+        let current_rev = self.current_revision;
+        self.redo_stack.push(HistoryEntry {
+            snapshot: document.clone(),
+            label: entry.label,
+            revision: current_rev,
+        });
+        *document = entry.snapshot;
+        self.current_revision = entry.revision;
+        Some(entry.label)
+    }
+
+    /// Mengulangi perubahan yang dibatalkan (Redo). Mengembalikan nama perintah jika berhasil.
+    pub fn redo(&mut self, document: &mut Document) -> Option<&'static str> {
+        let entry = self.redo_stack.pop()?;
+        let current_rev = self.current_revision;
+        self.undo_stack.push(HistoryEntry {
+            snapshot: document.clone(),
+            label: entry.label,
+            revision: current_rev,
+        });
+        *document = entry.snapshot;
+        self.current_revision = entry.revision;
+        Some(entry.label)
+    }
+
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    fn push_undo(&mut self, entry: HistoryEntry) {
+        if self.max_history == 0 {
+            return;
+        }
+        if self.undo_stack.len() >= self.max_history {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(entry);
+    }
+}
+
+/// Menghapus akhiran ` #8` agar nama hasil duplikat tidak bertumpuk menjadi `Foto #8 #9`.
+fn strip_copy_number_suffix(name: &str) -> &str {
+    if let Some((prefix, suffix)) = name.rsplit_once(" #")
+        && !suffix.is_empty()
+        && suffix.chars().all(|c| c.is_ascii_digit())
+    {
+        prefix
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::core::document::{MarginsMm, Orientation, PaperPreset};
+    use crate::core::image_asset::{ImageOrigin, PreviewImage};
+
+    fn dummy_loaded_image(name: &str, w: u32, h: u32) -> LoadedImageData {
+        LoadedImageData {
+            suggested_name: name.to_owned(),
+            origin: ImageOrigin::EmbeddedPng(Arc::new(vec![1, 2, 3])),
+            original_width_px: w,
+            original_height_px: h,
+            preview: PreviewImage {
+                width: 2,
+                height: 2,
+                rgba: Arc::new(vec![255; 16]),
+            },
+        }
+    }
+
+    #[test]
+    fn buat_dokumen_baru_lewat_command_mengganti_dokumen() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let baru = DocumentSettings::from_preset(
+            "Foto KTP",
+            PaperPreset::A5,
+            Orientation::Landscape,
+            MarginsMm::uniform(8.0),
+            300,
+        );
+
+        let hasil = manager.execute(&mut doc, DocumentCommand::CreateNewDocument(baru.clone()));
+        assert_eq!(
+            hasil,
+            Ok(CommandOutcome {
+                label: "Buat Dokumen Baru",
+                focus_layers: Vec::new(),
+            })
+        );
+        assert_eq!(doc.settings, baru);
+        assert!(!manager.can_undo());
+    }
+
+    #[test]
+    fn command_tidak_valid_tidak_merusak_dokumen_lama() {
+        let mut doc = Document::default();
+        let asli = doc.clone();
+        let mut manager = CommandManager::default();
+
+        let salah = DocumentSettings::from_preset(
+            "Salah",
+            PaperPreset::A4,
+            Orientation::Portrait,
+            MarginsMm::uniform(5.0),
+            10,
+        );
+
+        let hasil = manager.execute(&mut doc, DocumentCommand::UpdateDocumentSettings(salah));
+        assert!(hasil.is_err());
+        assert_eq!(doc, asli);
+        assert!(!manager.can_undo());
+    }
+
+    #[test]
+    fn ubah_pengaturan_bisa_di_undo_dan_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let ubah = DocumentSettings::from_preset(
+            "Folio",
+            PaperPreset::F4,
+            Orientation::Portrait,
+            MarginsMm::uniform(10.0),
+            300,
+        );
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::UpdateDocumentSettings(ubah.clone()),
+            )
+            .expect("harus valid");
+
+        assert_eq!(doc.settings.preset, PaperPreset::F4);
+        assert!(manager.can_undo());
+
+        assert_eq!(manager.undo(&mut doc), Some("Ubah Pengaturan Dokumen"));
+        assert_eq!(doc.settings.preset, PaperPreset::A4);
+        assert!(manager.can_redo());
+
+        assert_eq!(manager.redo(&mut doc), Some("Ubah Pengaturan Dokumen"));
+        assert_eq!(doc.settings, ubah);
+    }
+
+    #[test]
+    fn tambah_geser_duplikat_dan_hapus_layer_dengan_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        // 1. Tambah layer foto
+        let outcome = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddImageLayers {
+                    items: vec![dummy_loaded_image("Pas Foto", 600, 900)],
+                    anchor_center_mm: None,
+                },
+            )
+            .expect("tambah layer harus sukses");
+        let layer_id = *outcome.focus_layers.last().expect("harus ada layer fokus");
+        assert_eq!(doc.layers.len(), 1);
+        let awal_x = doc.layers[0].x_mm;
+
+        // 2. Geser layer 10 mm ke kanan
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::MoveLayersDelta {
+                    layer_ids: vec![layer_id],
+                    dx_mm: 10.0,
+                    dy_mm: 0.0,
+                },
+            )
+            .expect("geser harus sukses");
+        assert!((doc.layers[0].x_mm - (awal_x + 10.0)).abs() < 1e-6);
+
+        // 3. Duplikat layer
+        let dup_out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::DuplicateLayers {
+                    layer_ids: vec![layer_id],
+                },
+            )
+            .expect("duplikat harus sukses");
+        let dup_id = *dup_out.focus_layers.last().expect("harus ada id duplikat");
+        assert_eq!(doc.layers.len(), 2);
+
+        // 4. Ubah urutan layer (duplikat turun ke bawah)
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::MoveLayerOrder {
+                    layer_id: dup_id,
+                    delta: -1,
+                },
+            )
+            .expect("ubah urutan harus sukses");
+        assert_eq!(doc.layers[0].id, dup_id);
+
+        // 5. Hapus layer duplikat lalu Undo
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RemoveLayers {
+                    layer_ids: vec![dup_id],
+                },
+            )
+            .expect("hapus harus sukses");
+        assert_eq!(doc.layers.len(), 1);
+
+        assert_eq!(manager.undo(&mut doc), Some("Hapus Layer"));
+        assert_eq!(doc.layers.len(), 2);
+    }
+
+    #[test]
+    fn layer_terkunci_tidak_bisa_digeser_atau_diubah_ukurannya() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddImageLayers {
+                    items: vec![dummy_loaded_image("Terkunci", 300, 300)],
+                    anchor_center_mm: None,
+                },
+            )
+            .expect("tambah layer harus sukses");
+        let id = *out.focus_layers.last().expect("harus ada id");
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::SetLayerLocked {
+                    layer_id: id,
+                    locked: true,
+                },
+            )
+            .expect("kunci harus sukses");
+
+        let err = manager.execute(
+            &mut doc,
+            DocumentCommand::MoveLayersDelta {
+                layer_ids: vec![id],
+                dx_mm: 5.0,
+                dy_mm: 0.0,
+            },
+        );
+        assert_eq!(err, Err(DocumentError::LayerLocked));
+    }
+
+    #[test]
+    fn crop_dan_reset_crop_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddImageLayers {
+                    items: vec![dummy_loaded_image("Foto", 1000, 1000)],
+                    anchor_center_mm: None,
+                },
+            )
+            .expect("tambah layer harus sukses");
+        let id = *out.focus_layers.last().expect("harus ada id");
+        assert!(doc.layers[0].crop.is_full());
+
+        let crop_baru = CropRect {
+            x: 0.125,
+            y: 0.0,
+            width: 0.75,
+            height: 1.0,
+        };
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::ApplyLayerCrop {
+                    layer_id: id,
+                    crop: crop_baru,
+                    x_mm: 20.0,
+                    y_mm: 20.0,
+                    width_mm: 30.0,
+                    height_mm: 40.0,
+                },
+            )
+            .expect("crop harus sukses");
+
+        assert_eq!(doc.layers[0].crop, crop_baru);
+        assert!((doc.layers[0].width_mm - 30.0).abs() < 1e-6);
+        assert!((doc.layers[0].height_mm - 40.0).abs() < 1e-6);
+
+        // Reset crop
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::ResetLayerCrop {
+                    layer_id: id,
+                    x_mm: 15.0,
+                    y_mm: 20.0,
+                    width_mm: 40.0,
+                    height_mm: 40.0,
+                },
+            )
+            .expect("reset crop harus sukses");
+        assert!(doc.layers[0].crop.is_full());
+
+        // Undo mengembalikan hasil crop
+        assert_eq!(manager.undo(&mut doc), Some("Reset Crop Foto"));
+        assert_eq!(doc.layers[0].crop, crop_baru);
+
+        // Undo lagi mengembalikan foto utuh awal
+        assert_eq!(manager.undo(&mut doc), Some("Crop Foto"));
+        assert!(doc.layers[0].crop.is_full());
+    }
+
+    #[test]
+    fn ubah_warna_layer_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddImageLayers {
+                    items: vec![dummy_loaded_image("Foto Warna", 400, 400)],
+                    anchor_center_mm: None,
+                },
+            )
+            .expect("tambah layer harus sukses");
+        let id = *out.focus_layers.last().expect("harus ada id");
+        assert!(doc.layers[0].color.is_neutral());
+
+        let warna = ColorAdjustments {
+            brightness: 20.0,
+            contrast: 15.0,
+            saturation: -10.0,
+        };
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::SetLayerColorAdjustments {
+                    layer_id: id,
+                    color: warna,
+                },
+            )
+            .expect("ubah warna harus sukses");
+        assert_eq!(doc.layers[0].color, warna);
+
+        assert_eq!(manager.undo(&mut doc), Some("Ubah Kecerahan & Warna"));
+        assert!(doc.layers[0].color.is_neutral());
+
+        assert_eq!(manager.redo(&mut doc), Some("Ubah Kecerahan & Warna"));
+        assert_eq!(doc.settings.preset, PaperPreset::A4);
+        assert_eq!(doc.layers[0].color, warna);
+    }
+
+    #[test]
+    fn tambah_dan_edit_layer_teks_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let teks_awal = TextLayerData {
+            content: "Wisuda 2026".to_owned(),
+            font_size_pt: 28.0,
+            bold: true,
+            ..Default::default()
+        };
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddTextLayer {
+                    text: teks_awal.clone(),
+                    x_mm: 50.0,
+                    y_mm: 100.0,
+                    width_mm: 80.0,
+                    height_mm: 15.0,
+                },
+            )
+            .expect("tambah teks harus sukses");
+        let id = *out.focus_layers.last().expect("harus ada id");
+        assert!(doc.layers[0].is_text());
+        assert_eq!(doc.layers[0].name, "Wisuda 2026");
+
+        let teks_edit = TextLayerData {
+            content: "Studio DM".to_owned(),
+            font_size_pt: 32.0,
+            ..teks_awal
+        };
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::UpdateTextLayer {
+                    layer_id: id,
+                    text: teks_edit,
+                    width_mm: 90.0,
+                    height_mm: 18.0,
+                },
+            )
+            .expect("edit teks harus sukses");
+        assert_eq!(doc.layers[0].name, "Studio DM");
+
+        assert_eq!(manager.undo(&mut doc), Some("Edit Layer Teks"));
+        assert_eq!(doc.layers[0].name, "Wisuda 2026");
+    }
+
+    #[test]
+    fn status_dirty_dan_label_undo_redo_akurat() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+        assert!(!manager.is_dirty());
+        assert_eq!(manager.undo_label(), None);
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddTextLayer {
+                    text: TextLayerData::default(),
+                    x_mm: 10.0,
+                    y_mm: 10.0,
+                    width_mm: 40.0,
+                    height_mm: 12.0,
+                },
+            )
+            .expect("tambah teks harus sukses");
+        assert!(manager.is_dirty());
+        assert_eq!(manager.undo_label(), Some("Tambah Layer Teks"));
+
+        // Tandai disimpan -> tidak dirty
+        manager.mark_saved();
+        assert!(!manager.is_dirty());
+
+        // Undo menjauh dari titik simpan -> dirty lagi
+        assert_eq!(manager.undo(&mut doc), Some("Tambah Layer Teks"));
+        assert!(manager.is_dirty());
+        assert_eq!(manager.redo_label(), Some("Tambah Layer Teks"));
+
+        // Redo kembali tepat ke titik simpan -> bersih kembali!
+        assert_eq!(manager.redo(&mut doc), Some("Tambah Layer Teks"));
+        assert!(!manager.is_dirty());
+    }
+
+    #[test]
+    fn multi_layer_geser_dan_hapus_serentak_satu_langkah_undo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddImageLayers {
+                    items: vec![
+                        dummy_loaded_image("Foto 1", 300, 400),
+                        dummy_loaded_image("Foto 2", 300, 400),
+                    ],
+                    anchor_center_mm: None,
+                },
+            )
+            .expect("tambah 2 foto harus sukses");
+        let ids = out.focus_layers;
+        assert_eq!(ids.len(), 2);
+        let x0_awal = doc.layers[0].x_mm;
+        let x1_awal = doc.layers[1].x_mm;
+
+        // Geser keduanya serentak +12 mm
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::MoveLayersDelta {
+                    layer_ids: ids.clone(),
+                    dx_mm: 12.0,
+                    dy_mm: -4.0,
+                },
+            )
+            .expect("geser banyak layer harus sukses");
+        assert!((doc.layers[0].x_mm - (x0_awal + 12.0)).abs() < 1e-6);
+        assert!((doc.layers[1].x_mm - (x1_awal + 12.0)).abs() < 1e-6);
+
+        // Hapus keduanya serentak lalu Undo 1x -> keduanya kembali!
+        manager
+            .execute(&mut doc, DocumentCommand::RemoveLayers { layer_ids: ids })
+            .expect("hapus banyak layer harus sukses");
+        assert!(doc.layers.is_empty());
+
+        assert_eq!(manager.undo(&mut doc), Some("Hapus Layer"));
+        assert_eq!(doc.layers.len(), 2);
+    }
+
+    #[test]
+    fn rotasi_flip_dan_alignment_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddImageLayers {
+                    items: vec![dummy_loaded_image("Pas Foto", 300, 400)],
+                    anchor_center_mm: None,
+                },
+            )
+            .expect("tambah foto harus sukses");
+        let id = out.focus_layers[0];
+        let w_awal = doc.layers[0].width_mm;
+        let h_awal = doc.layers[0].height_mm;
+        let cx_awal = doc.layers[0].x_mm + w_awal / 2.0;
+        let cy_awal = doc.layers[0].y_mm + h_awal / 2.0;
+
+        // Flip Horizontal lalu Putar 90° Kanan -> lebar & tinggi tertukar, titik tengah tetap, flip berpindah ke V!
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::FlipLayers {
+                    layer_ids: vec![id],
+                    horizontal: true,
+                },
+            )
+            .expect("flip H harus sukses");
+        assert!(doc.layers[0].flip_h);
+        assert!(!doc.layers[0].flip_v);
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RotateLayers {
+                    layer_ids: vec![id],
+                    quarter_cw: 1,
+                },
+            )
+            .expect("putar 90 CW harus sukses");
+        assert_eq!(doc.layers[0].rotation_quarter, 1);
+        assert!(!doc.layers[0].flip_h);
+        assert!(doc.layers[0].flip_v);
+        assert!((doc.layers[0].width_mm - h_awal).abs() < 1e-6);
+        assert!((doc.layers[0].height_mm - w_awal).abs() < 1e-6);
+        assert!((doc.layers[0].x_mm + doc.layers[0].width_mm / 2.0 - cx_awal).abs() < 1e-6);
+        assert!((doc.layers[0].y_mm + doc.layers[0].height_mm / 2.0 - cy_awal).abs() < 1e-6);
+
+        // Undo putar -> kembali ke kondisi sebelum putar
+        assert_eq!(manager.undo(&mut doc), Some("Putar 90° Kanan"));
+        assert_eq!(doc.layers[0].rotation_quarter, 0);
+        assert!(doc.layers[0].flip_h);
+        assert!((doc.layers[0].width_mm - w_awal).abs() < 1e-6);
+    }
+
+    #[test]
+    fn placeholder_tambah_isi_foto_dan_kosongkan_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        let add_out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "Pas Foto 3×4".to_owned(),
+                    width_mm: 30.0,
+                    height_mm: 40.0,
+                    positions_mm: vec![(15.0, 20.0)],
+                },
+            )
+            .expect("tambah placeholder harus sukses");
+        let slot_id = add_out.focus_layers[0];
+        assert!(doc.layers[0].is_placeholder());
+        assert_eq!(doc.hit_test_placeholder(25.0, 35.0), Some(slot_id));
+
+        // Isi slot dengan foto lanskap 800x400 -> ukuran mm tetap 30x40, auto-crop proporsional!
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::FillPlaceholderWithImage {
+                    placeholder_id: slot_id,
+                    item: dummy_loaded_image("Budi", 800, 400),
+                },
+            )
+            .expect("isi placeholder harus sukses");
+        assert!(doc.layers[0].is_image());
+        assert!((doc.layers[0].width_mm - 30.0).abs() < 1e-6);
+        assert!((doc.layers[0].height_mm - 40.0).abs() < 1e-6);
+        assert!(!doc.layers[0].crop.is_full());
+
+        // Kosongkan kembali menjadi placeholder -> bisa di-Undo!
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::ClearLayerToPlaceholder {
+                    layer_id: slot_id,
+                    preset_label: "3×4 cm".to_owned(),
+                },
+            )
+            .expect("kosongkan ke placeholder harus sukses");
+        assert!(doc.layers[0].is_placeholder());
+
+        assert_eq!(manager.undo(&mut doc), Some("Kosongkan Jadi Placeholder"));
+        assert!(doc.layers[0].is_image());
+        assert_eq!(manager.undo(&mut doc), Some("Isi Placeholder dengan Foto"));
+        assert!(doc.layers[0].is_placeholder());
+    }
+
+    #[test]
+    fn isi_placeholder_terrotasi_90_derajat_ikut_memutar_foto_tanpa_terpotong() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        // Buat slot Pas Foto 4x6 cm (40 x 60 mm, potret)
+        let add_out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "4×6 cm".to_owned(),
+                    width_mm: 40.0,
+                    height_mm: 60.0,
+                    positions_mm: vec![(20.0, 20.0)],
+                },
+            )
+            .expect("tambah placeholder harus sukses");
+        let slot_id = add_out.focus_layers[0];
+
+        // Putar slot 90° kanan -> ukuran jadi 60 x 40 mm, rotation_quarter == 1
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RotateLayers {
+                    layer_ids: vec![slot_id],
+                    quarter_cw: 1,
+                },
+            )
+            .expect("putar slot harus sukses");
+        assert_eq!(doc.layers[0].rotation_quarter, 1);
+        assert!((doc.layers[0].width_mm - 60.0).abs() < 1e-6);
+        assert!((doc.layers[0].height_mm - 40.0).abs() < 1e-6);
+
+        // Isi dengan pas foto potret 400 x 600 px (rasio tepat 2:3)
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::FillPlaceholderWithImage {
+                    placeholder_id: slot_id,
+                    item: dummy_loaded_image("PasFoto", 400, 600),
+                },
+            )
+            .expect("isi placeholder terrotasi harus sukses");
+
+        let layer = &doc.layers[0];
+        assert!(layer.is_image());
+        // Foto otomatis ikut diputar 90° kanan dan tetap utuh penuh (tidak terpotong kepalanya!)
+        assert_eq!(layer.rotation_quarter, 1);
+        assert!((layer.width_mm - 60.0).abs() < 1e-6);
+        assert!((layer.height_mm - 40.0).abs() < 1e-6);
+        assert!(layer.crop.is_full());
+    }
+}

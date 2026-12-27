@@ -1,0 +1,14 @@
+# Build artifacts
+/target
+/dist
+*.zip
+*.exe
+*.msi
+
+# Catatan internal sementara
+RENCANA_BESOK.md
+*.dmps
+
+# Editor / OS junk
+.DS_Store
+Thumbs.db

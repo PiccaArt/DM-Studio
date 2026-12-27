@@ -1,0 +1,37 @@
+[package]
+name = "dm_studio"
+version = "5.0.1"
+edition = "2024"
+description = "DM Studio - Aplikasi desktop Windows untuk menata dan mencetak foto"
+authors = ["PT. Diamond Inti Solusindo <semarang@diamondintisolution.local>"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dependencies]
+arboard = "3.7.0"
+eframe = "0.38.1"
+egui-phosphor = "0.15.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff", "rayon"] }
+krilla = "0.8.2"
+rayon = "1.10"
+rfd = "0.18.0"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5.5.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
