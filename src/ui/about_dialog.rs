@@ -1,4 +1,4 @@
-//! Dialog modal "Tentang DM Studio" (v5.0.2) beserta informasi pengembang,
+//! Dialog modal "Tentang DM Studio" (v5.0.3) beserta informasi pengembang,
 //! hak cipta, teknologi, dan lisensi ikon.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Stroke, TextureHandle, Vec2};
@@ -43,106 +43,118 @@ impl AboutDialog {
             });
 
         let mut window_open = true;
-        egui::Window::new(format!("{}  {}", icons::INFO, tr("about.window_title")))
+        let dialog_title = format!("{}  {}", icons::INFO, tr("about.window_title"));
+        egui::Window::new(&dialog_title)
             .id(egui::Id::unique("about_dm_studio_window"))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .movable(true)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen_rect.center())
+            .constrain_to(screen_rect)
+            .frame(theme::dialog_window_frame())
             .fixed_size([456.0, 0.0])
             .order(egui::Order::Foreground)
-            .open(&mut window_open)
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if theme::dialog_header_bar(ui, &dialog_title, true) {
+                    window_open = false;
+                }
+                theme::dialog_body_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 10.0;
 
-                // Header Logo + Nama Aplikasi + Badge Versi
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    if let Some(logo) = app_logo {
-                        ui.add(
-                            egui::Image::new((logo.id(), Vec2::splat(68.0)))
-                                .corner_radius(CornerRadius::same(12)),
-                        );
-                    }
-                    ui.vertical(|ui| {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("DM Studio")
-                                    .size(20.0)
-                                    .strong()
-                                    .color(theme::text_primary()),
+                    // Header Logo + Nama Aplikasi + Badge Versi
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        if let Some(logo) = app_logo {
+                            ui.add(
+                                egui::Image::new((logo.id(), Vec2::splat(68.0)))
+                                    .corner_radius(CornerRadius::same(12)),
                             );
-                            theme::draw_tool_badge(ui, "v5.0.2");
-                        });
-                        ui.label(
-                            RichText::new(tr("about.subtitle"))
-                                .size(12.5)
-                                .color(theme::text_secondary()),
-                        );
-                        ui.label(
-                            RichText::new(tr("about.tagline"))
-                                .small()
-                                .color(theme::text_muted()),
-                        );
-                    });
-                });
-
-                ui.separator();
-
-                // Kartu detail informasi pengembang, copyright, dan bahasa
-                egui::Frame::NONE
-                    .fill(theme::bg_input())
-                    .stroke(Stroke::new(1.0, theme::border_subtle()))
-                    .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-                    .inner_margin(14.0)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        egui::Grid::new("about_info_grid")
-                            .num_columns(2)
-                            .spacing([14.0, 8.0])
-                            .show(ui, |ui| {
-                                info_row(ui, &tr("about.version"), "v5.0.2");
-                                info_row(
-                                    ui,
-                                    &tr("about.developer"),
-                                    "PT. Diamond Inti Solusindo\nSemarang, Jawa Tengah",
+                        }
+                        ui.vertical(|ui| {
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("DM Studio")
+                                        .size(20.0)
+                                        .strong()
+                                        .color(theme::text_primary()),
                                 );
-                                info_row(
-                                    ui,
-                                    &tr("about.copyright"),
-                                    "© 2025 - 2026 PT. Diamond Inti Solusindo",
-                                );
-                                info_row(
-                                    ui,
-                                    &tr("about.language"),
-                                    "Rust Native + Antigravity IDE Colab",
-                                );
+                                theme::draw_tool_badge(ui, "v5.0.3");
                             });
+                            ui.label(
+                                RichText::new(tr("about.subtitle"))
+                                    .size(12.5)
+                                    .color(theme::text_secondary()),
+                            );
+                            ui.label(
+                                RichText::new(tr("about.tagline"))
+                                    .small()
+                                    .color(theme::text_muted()),
+                            );
+                        });
                     });
 
-                // Catatan lisensi komponen ikon (sesuai aturan proyek)
-                ui.label(
-                    RichText::new(tr("about.license"))
-                        .small()
-                        .color(theme::text_muted()),
-                );
+                    ui.separator();
 
-                ui.add_space(2.0);
-                ui.separator();
-                ui.add_space(2.0);
+                    // Kartu detail informasi pengembang, copyright, dan bahasa
+                    egui::Frame::NONE
+                        .fill(theme::bg_input())
+                        .stroke(Stroke::new(1.0, theme::border_subtle()))
+                        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            egui::Grid::new("about_info_grid")
+                                .num_columns(2)
+                                .spacing([14.0, 8.0])
+                                .show(ui, |ui| {
+                                    info_row(ui, &tr("about.version"), "v5.0.3");
+                                    info_row(
+                                        ui,
+                                        &tr("about.developer"),
+                                        "PT. Diamond Inti Solusindo\nSemarang, Jawa Tengah",
+                                    );
+                                    info_row(
+                                        ui,
+                                        &tr("about.copyright"),
+                                        "© 2025 - 2026 PT. Diamond Inti Solusindo",
+                                    );
+                                    info_row(
+                                        ui,
+                                        &tr("about.language"),
+                                        "Rust Native + Antigravity IDE Colab",
+                                    );
+                                });
+                        });
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(theme::confirm_button(format!(
-                            "{}  {} ({})",
-                            icons::CHECK,
-                            tr("common.ok"),
-                            ShortcutAction::Confirm.label()
-                        )))
-                        .clicked()
-                    {
-                        close_requested = true;
-                    }
+                    // Catatan lisensi komponen ikon (sesuai aturan proyek)
+                    ui.label(
+                        RichText::new(tr("about.license"))
+                            .small()
+                            .color(theme::text_muted()),
+                    );
+
+                    ui.add_space(2.0);
+                    ui.separator();
+                    ui.add_space(2.0);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(theme::confirm_button(format!(
+                                "{}  {} ({})",
+                                icons::CHECK,
+                                tr("common.ok"),
+                                ShortcutAction::Confirm.label()
+                            )))
+                            .clicked()
+                        {
+                            close_requested = true;
+                        }
+                    });
                 });
             });
 

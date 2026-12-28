@@ -830,6 +830,152 @@ impl Default for CutMarksSettings {
     }
 }
 
+/// Orientasi garis bantu (*Guideline*) di kanvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuideOrientation {
+    /// Garis mendatar (ditarik dari penggaris atas; posisinya adalah koordinat `Y` dalam mm).
+    Horizontal,
+    /// Garis tegak (ditarik dari penggaris kiri; posisinya adalah koordinat `X` dalam mm).
+    Vertical,
+}
+
+/// Pengenal unik sebuah garis bantu (*Guideline*) di dalam dokumen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GuideId(pub u64);
+
+/// Satu garis bantu non-cetak (*Guideline*) bergaya Photoshop / CorelDRAW.
+/// Posisi selalu disimpan dalam milimeter relatif terhadap pojok kiri-atas kertas.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GuideLine {
+    pub id: GuideId,
+    pub orientation: GuideOrientation,
+    pub position_mm: f64,
+}
+
+/// Target magnetis yang tertangkap saat pengguna menarik/menggeser Guideline di kanvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GuideSnapTarget {
+    #[default]
+    None,
+    /// Tepat di garis tengah kertas (`width_mm / 2` atau `height_mm / 2`) — berlaku untuk semua ukuran kertas!
+    PaperCenter,
+    /// Tepat di tepi batas margin cetak dokumen.
+    MarginEdge,
+    /// Tepat di tepi luar kertas (`0` atau `width_mm` / `height_mm`).
+    PaperEdge,
+}
+
+/// Menghitung snap magnetis (*feel berhenti*) saat pengguna menarik atau menggeser Guideline:
+/// - **Tengah kertas (`50%`)** mendapat prioritas utama dengan zona *detent* lebih kuat (`center_tol_mm`)
+///   sehingga terasa jelas berhenti di tengah untuk semua ukuran kertas (A5, A4, A3, F4, Letter, 4R, Kustom).
+/// - **Tepi margin & tepi kertas** juga tertangkap halus dengan `edge_tol_mm`.
+#[must_use]
+pub fn snap_guide_position_mm(
+    raw_mm: f64,
+    orientation: GuideOrientation,
+    document: &Document,
+    center_tol_mm: f64,
+    edge_tol_mm: f64,
+) -> (f64, GuideSnapTarget) {
+    if !raw_mm.is_finite() {
+        return (0.0, GuideSnapTarget::None);
+    }
+    let paper_span = match orientation {
+        GuideOrientation::Vertical => document.width_mm(),
+        GuideOrientation::Horizontal => document.height_mm(),
+    };
+    let center_mm = paper_span * 0.5;
+    if center_tol_mm > 0.0 && (raw_mm - center_mm).abs() <= center_tol_mm {
+        return (center_mm, GuideSnapTarget::PaperCenter);
+    }
+
+    if edge_tol_mm > 0.0 {
+        let area = document.printable_area_mm();
+        let (m_start, m_end) = match orientation {
+            GuideOrientation::Vertical => (area.x, area.x + area.width),
+            GuideOrientation::Horizontal => (area.y, area.y + area.height),
+        };
+        let candidates = [
+            (m_start, GuideSnapTarget::MarginEdge),
+            (m_end, GuideSnapTarget::MarginEdge),
+            (0.0, GuideSnapTarget::PaperEdge),
+            (paper_span, GuideSnapTarget::PaperEdge),
+        ];
+        let mut best: Option<(f64, f64, GuideSnapTarget)> = None;
+        for (pos, target) in candidates {
+            let dist = (raw_mm - pos).abs();
+            if dist <= edge_tol_mm && best.is_none_or(|(d, _, _)| dist < d) {
+                best = Some((dist, pos, target));
+            }
+        }
+        if let Some((_, pos, target)) = best {
+            return (pos, target);
+        }
+    }
+
+    (raw_mm, GuideSnapTarget::None)
+}
+
+/// Menghitung koreksi tempel magnetis (*magnetic snap*) terhadap daftar guideline untuk sebuah persegi `(x, y, w, h)` dalam mm.
+/// Mengembalikan `(snap_dx_mm, snap_dy_mm, snapped_vertical_guide, snapped_horizontal_guide)`.
+#[must_use]
+pub fn snap_rect_to_guides_mm(
+    x_mm: f64,
+    y_mm: f64,
+    w_mm: f64,
+    h_mm: f64,
+    guides: &[GuideLine],
+    tolerance_mm: f64,
+) -> (f64, f64, Option<GuideId>, Option<GuideId>) {
+    if guides.is_empty() || !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
+        return (0.0, 0.0, None, None);
+    }
+
+    let x_edges = [x_mm, x_mm + w_mm * 0.5, x_mm + w_mm];
+    let y_edges = [y_mm, y_mm + h_mm * 0.5, y_mm + h_mm];
+
+    let mut best_dx = 0.0_f64;
+    let mut best_x_dist = tolerance_mm;
+    let mut best_v_guide: Option<GuideId> = None;
+
+    let mut best_dy = 0.0_f64;
+    let mut best_y_dist = tolerance_mm;
+    let mut best_h_guide: Option<GuideId> = None;
+
+    for guide in guides {
+        match guide.orientation {
+            GuideOrientation::Vertical => {
+                for &edge in &x_edges {
+                    let delta = guide.position_mm - edge;
+                    let dist = delta.abs();
+                    if dist <= best_x_dist {
+                        best_x_dist = dist;
+                        best_dx = delta;
+                        best_v_guide = Some(guide.id);
+                    }
+                }
+            }
+            GuideOrientation::Horizontal => {
+                for &edge in &y_edges {
+                    let delta = guide.position_mm - edge;
+                    let dist = delta.abs();
+                    if dist <= best_y_dist {
+                        best_y_dist = dist;
+                        best_dy = delta;
+                        best_h_guide = Some(guide.id);
+                    }
+                }
+            }
+        }
+    }
+
+    (best_dx, best_dy, best_v_guide, best_h_guide)
+}
+
+const fn default_next_id() -> u64 {
+    1
+}
+
 /// Dokumen utama editor cetak foto.
 /// Urutan `layers`: indeks `0` paling bawah, indeks terakhir paling atas.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -837,10 +983,14 @@ pub struct Document {
     pub settings: DocumentSettings,
     #[serde(default)]
     pub cut_marks: CutMarksSettings,
+    #[serde(default)]
+    pub guides: Vec<GuideLine>,
     pub layers: Vec<Layer>,
     pub assets: HashMap<ImageAssetId, ImageAsset>,
     next_layer_id: u64,
     next_asset_id: u64,
+    #[serde(default = "default_next_id")]
+    next_guide_id: u64,
 }
 
 impl Default for Document {
@@ -848,10 +998,12 @@ impl Default for Document {
         Self {
             settings: DocumentSettings::default(),
             cut_marks: CutMarksSettings::default(),
+            guides: Vec::new(),
             layers: Vec::new(),
             assets: HashMap::new(),
             next_layer_id: 1,
             next_asset_id: 1,
+            next_guide_id: 1,
         }
     }
 }
@@ -866,10 +1018,12 @@ impl Document {
         Ok(Self {
             settings,
             cut_marks: CutMarksSettings::default(),
+            guides: Vec::new(),
             layers: Vec::new(),
             assets: HashMap::new(),
             next_layer_id: 1,
             next_asset_id: 1,
+            next_guide_id: 1,
         })
     }
 
@@ -878,6 +1032,7 @@ impl Document {
     pub fn from_loaded_parts(
         mut settings: DocumentSettings,
         cut_marks: CutMarksSettings,
+        guides: Vec<GuideLine>,
         layers: Vec<Layer>,
         assets: HashMap<ImageAssetId, ImageAsset>,
     ) -> Result<Self, DocumentError> {
@@ -887,14 +1042,35 @@ impl Document {
         }
         let next_layer_id = layers.iter().map(|l| l.id.0).max().unwrap_or(0) + 1;
         let next_asset_id = assets.keys().map(|id| id.0).max().unwrap_or(0) + 1;
+        let next_guide_id = guides.iter().map(|g| g.id.0).max().unwrap_or(0) + 1;
         Ok(Self {
             settings,
             cut_marks,
+            guides,
             layers,
             assets,
             next_layer_id,
             next_asset_id,
+            next_guide_id,
         })
+    }
+
+    /// Mengalokasikan `GuideId` baru yang unik.
+    pub fn alloc_guide_id(&mut self) -> GuideId {
+        let id = GuideId(self.next_guide_id);
+        self.next_guide_id += 1;
+        id
+    }
+
+    /// Mencari garis bantu berdasarkan ID.
+    #[must_use]
+    pub fn guide_by_id(&self, id: GuideId) -> Option<&GuideLine> {
+        self.guides.iter().find(|g| g.id == id)
+    }
+
+    /// Mencari garis bantu secara mutable berdasarkan ID.
+    pub fn guide_by_id_mut(&mut self, id: GuideId) -> Option<&mut GuideLine> {
+        self.guides.iter_mut().find(|g| g.id == id)
     }
 
     /// Mengalokasikan `LayerId` baru yang unik.
@@ -1215,5 +1391,70 @@ mod tests {
             LayerSelectMode::from_modifiers(true, true),
             LayerSelectMode::AdditiveRange
         );
+    }
+
+    #[test]
+    fn magnetic_snap_ke_guideline_tepi_dan_tengah_akurat() {
+        let guides = vec![
+            GuideLine {
+                id: GuideId(1),
+                orientation: GuideOrientation::Vertical,
+                position_mm: 50.0,
+            },
+            GuideLine {
+                id: GuideId(2),
+                orientation: GuideOrientation::Horizontal,
+                position_mm: 100.0,
+            },
+        ];
+        // Tepi kiri di 48.8 mm (selisih +1.2 mm <= 2.0 mm), tepi tengah Y di 101.0 mm (selisih -1.0 mm <= 2.0 mm)
+        let (dx, dy, vg, hg) = snap_rect_to_guides_mm(48.8, 81.0, 30.0, 40.0, &guides, 2.0);
+        assert!((dx - 1.2).abs() < 1e-9);
+        assert!((dy + 1.0).abs() < 1e-9);
+        assert_eq!(vg, Some(GuideId(1)));
+        assert_eq!(hg, Some(GuideId(2)));
+
+        // Di luar toleransi -> tidak menempel
+        let (dx2, dy2, vg2, hg2) = snap_rect_to_guides_mm(10.0, 10.0, 20.0, 20.0, &guides, 2.0);
+        assert_eq!(dx2, 0.0);
+        assert_eq!(dy2, 0.0);
+        assert_eq!(vg2, None);
+        assert_eq!(hg2, None);
+    }
+
+    #[test]
+    fn snap_guideline_ke_tengah_semua_ukuran_kertas_akurat() {
+        // A4 Portrait (210 x 297 mm) -> tengah X = 105.0 mm, tengah Y = 148.5 mm (14.85 cm)
+        let doc_a4 = Document::default();
+        let (sy, ty) =
+            snap_guide_position_mm(147.2, GuideOrientation::Horizontal, &doc_a4, 2.5, 1.2);
+        assert!((sy - 148.5).abs() < 1e-9);
+        assert_eq!(ty, GuideSnapTarget::PaperCenter);
+
+        let (sx, tx) = snap_guide_position_mm(106.4, GuideOrientation::Vertical, &doc_a4, 2.5, 1.2);
+        assert!((sx - 105.0).abs() < 1e-9);
+        assert_eq!(tx, GuideSnapTarget::PaperCenter);
+
+        // F4 / Folio (215 x 330 mm) -> tengah X = 107.5 mm, tengah Y = 165.0 mm
+        let mut settings_f4 = DocumentSettings::default();
+        settings_f4.apply_preset(PaperPreset::F4);
+        let doc_f4 = Document::new(settings_f4).expect("dokumen F4 valid");
+        let (f4_y, f4_ty) =
+            snap_guide_position_mm(163.8, GuideOrientation::Horizontal, &doc_f4, 2.5, 1.2);
+        assert!((f4_y - 165.0).abs() < 1e-9);
+        assert_eq!(f4_ty, GuideSnapTarget::PaperCenter);
+
+        // Kertas Kustom (123 x 456 mm) -> tengah X = 61.5 mm, tengah Y = 228.0 mm
+        let settings_custom = DocumentSettings {
+            preset: PaperPreset::Custom,
+            width_mm: 123.0,
+            height_mm: 456.0,
+            ..Default::default()
+        };
+        let doc_custom = Document::new(settings_custom).expect("dokumen kustom valid");
+        let (cx, ctx) =
+            snap_guide_position_mm(60.5, GuideOrientation::Vertical, &doc_custom, 2.5, 1.2);
+        assert!((cx - 61.5).abs() < 1e-9);
+        assert_eq!(ctx, GuideSnapTarget::PaperCenter);
     }
 }

@@ -61,6 +61,12 @@ pub enum ShortcutAction {
     GlobalSearch,
     ToggleTheme,
     ToggleFullscreen,
+    ToggleTransformations,
+    CycleDisplayUnit,
+    ToggleRulers,
+    ToggleGuides,
+    ToggleLockGuides,
+    NewGuide,
 
     // Konfirmasi / Batal
     Confirm,
@@ -122,6 +128,12 @@ impl ShortcutAction {
             Self::GlobalSearch => "Ctrl+K",
             Self::ToggleTheme => "Ctrl+Shift+L",
             Self::ToggleFullscreen => "F11",
+            Self::ToggleTransformations => "Alt+F7",
+            Self::CycleDisplayUnit => "Ctrl+Shift+U",
+            Self::ToggleRulers => "Ctrl+R",
+            Self::ToggleGuides => "Ctrl+;",
+            Self::ToggleLockGuides => "Ctrl+Alt+;",
+            Self::NewGuide => "Ctrl+Alt+G",
             Self::Confirm => "Enter",
             Self::Cancel => "Esc",
         }
@@ -188,6 +200,9 @@ impl ShortcutTracker {
             if input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::L) {
                 actions.push(ShortcutAction::ToggleTheme);
             }
+            if input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::U) {
+                actions.push(ShortcutAction::CycleDisplayUnit);
+            }
 
             // --- Pintasan file & tab dengan Ctrl ---
             if input.consume_key(Modifiers::COMMAND, Key::N) {
@@ -213,6 +228,18 @@ impl ShortcutTracker {
             }
             if input.consume_key(Modifiers::COMMAND, Key::K) {
                 actions.push(ShortcutAction::GlobalSearch);
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::R) {
+                actions.push(ShortcutAction::ToggleRulers);
+            }
+            if input.consume_key(Modifiers::COMMAND.plus(Modifiers::ALT), Key::Semicolon) {
+                actions.push(ShortcutAction::ToggleLockGuides);
+            }
+            if input.consume_key(Modifiers::COMMAND.plus(Modifiers::ALT), Key::G) {
+                actions.push(ShortcutAction::NewGuide);
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::Semicolon) {
+                actions.push(ShortcutAction::ToggleGuides);
             }
             if input.consume_key(Modifiers::NONE, Key::F11) {
                 actions.push(ShortcutAction::ToggleFullscreen);
@@ -347,6 +374,9 @@ impl ShortcutTracker {
             }
             if input.consume_key(Modifiers::ALT, Key::V) {
                 actions.push(ShortcutAction::FlipVertical);
+            }
+            if input.consume_key(Modifiers::ALT, Key::F7) {
+                actions.push(ShortcutAction::ToggleTransformations);
             }
             if input.consume_key(Modifiers::COMMAND, Key::L) {
                 actions.push(ShortcutAction::AutoLayout);

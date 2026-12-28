@@ -4,12 +4,15 @@
 use crate::core::color::ColorAdjustments;
 use crate::core::crop::{CropRect, compute_cover_crop_rect};
 use crate::core::document::{
-    CutMarksSettings, Document, DocumentError, DocumentSettings, Layer, LayerId, LayerKind,
-    MIN_LAYER_MM,
+    CutMarksSettings, Document, DocumentError, DocumentSettings, GuideId, GuideLine,
+    GuideOrientation, Layer, LayerId, LayerKind, MIN_LAYER_MM,
 };
 use crate::core::image_asset::{ImageAsset, LoadedImageData, compute_initial_layer_rect_mm};
 use crate::core::layout::LayerAlignment;
 use crate::core::text::TextLayerData;
+use crate::core::transform::{
+    LayerTransformSpec, TransformOperation, compute_group_transform_steps,
+};
 
 /// Perintah yang dapat mengubah isi atau pengaturan dokumen.
 #[derive(Debug, Clone)]
@@ -82,6 +85,13 @@ pub enum DocumentCommand {
         placements: Vec<(LayerId, f64, f64)>,
         alignment: LayerAlignment,
     },
+    /// Menerapkan transformasi panel **Transformations** (Posisi, Putar 90°, Skala/Cermin, Ukuran)
+    /// beserta duplikasi berantai (`copies`) dalam 1 langkah Undo/Redo.
+    ApplyTransformations {
+        layer_ids: Vec<LayerId>,
+        operation: TransformOperation,
+        copies: usize,
+    },
     /// Menerapkan crop non-destruktif beserta posisi & ukuran barunya (mm).
     ApplyLayerCrop {
         layer_id: LayerId,
@@ -152,6 +162,17 @@ pub enum DocumentCommand {
         layer_id: LayerId,
         preset_label: String,
     },
+    /// Menambahkan garis bantu (*Guideline*) baru pada posisi milimeter tertentu.
+    AddGuide {
+        orientation: GuideOrientation,
+        position_mm: f64,
+    },
+    /// Memindahkan posisi garis bantu (*Guideline*) yang sudah ada.
+    MoveGuide { guide_id: GuideId, position_mm: f64 },
+    /// Menghapus satu garis bantu (*Guideline*) berdasarkan ID.
+    RemoveGuide { guide_id: GuideId },
+    /// Menghapus seluruh garis bantu (*Guideline*) di dokumen.
+    ClearAllGuides,
 }
 
 impl DocumentCommand {
@@ -186,6 +207,18 @@ impl DocumentCommand {
                 horizontal: false, ..
             } => "Balik Vertikal",
             Self::AlignLayers { alignment, .. } => alignment.label(),
+            Self::ApplyTransformations {
+                operation, copies, ..
+            } => match (operation, *copies > 0) {
+                (TransformOperation::Position { .. }, false) => "Transformasi Posisi",
+                (TransformOperation::Position { .. }, true) => "Gandakan Posisi",
+                (TransformOperation::RotateQuarter { .. }, false) => "Transformasi Putar",
+                (TransformOperation::RotateQuarter { .. }, true) => "Gandakan & Putar",
+                (TransformOperation::ScaleMirror { .. }, false) => "Transformasi Skala/Cermin",
+                (TransformOperation::ScaleMirror { .. }, true) => "Gandakan Skala/Cermin",
+                (TransformOperation::Size { .. }, false) => "Transformasi Ukuran",
+                (TransformOperation::Size { .. }, true) => "Gandakan & Ubah Ukuran",
+            },
             Self::ApplyLayerCrop { .. } => "Crop Foto",
             Self::ResetLayerCrop { .. } => "Reset Crop Foto",
             Self::SetLayerColorAdjustments { .. } => "Ubah Kecerahan & Warna",
@@ -198,6 +231,10 @@ impl DocumentCommand {
             Self::AddPlaceholderLayers { .. } => "Tambah Placeholder Foto",
             Self::FillPlaceholderWithImage { .. } => "Isi Placeholder dengan Foto",
             Self::ClearLayerToPlaceholder { .. } => "Kosongkan Jadi Placeholder",
+            Self::AddGuide { .. } => "Tambah Guideline",
+            Self::MoveGuide { .. } => "Geser Guideline",
+            Self::RemoveGuide { .. } => "Hapus Guideline",
+            Self::ClearAllGuides => "Hapus Semua Guideline",
         }
     }
 }
@@ -719,6 +756,99 @@ impl CommandManager {
                     label,
                     focus_layers: moving_ids,
                 })
+            }
+            DocumentCommand::ApplyTransformations {
+                layer_ids,
+                operation,
+                copies,
+            } => {
+                // Kumpulkan layer terpilih (untuk copies == 0 wajib tidak terkunci; untuk copies > 0 boleh diduplikat)
+                let mut source_items: Vec<(LayerId, LayerTransformSpec)> = Vec::new();
+                let mut source_layers: Vec<Layer> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+
+                for &id in &layer_ids {
+                    if !seen.insert(id) {
+                        continue;
+                    }
+                    if let Some(layer) = document.layer_by_id(id) {
+                        if copies == 0 && layer.locked {
+                            continue;
+                        }
+                        source_items.push((
+                            layer.id,
+                            LayerTransformSpec {
+                                x_mm: layer.x_mm,
+                                y_mm: layer.y_mm,
+                                width_mm: layer.width_mm,
+                                height_mm: layer.height_mm,
+                                rotation_quarter: layer.rotation_quarter,
+                                flip_h: layer.flip_h,
+                                flip_v: layer.flip_v,
+                            },
+                        ));
+                        source_layers.push(layer.clone());
+                    }
+                }
+
+                if source_items.is_empty() {
+                    return Err(if layer_ids.is_empty() {
+                        DocumentError::LayerNotFound
+                    } else {
+                        DocumentError::LayerLocked
+                    });
+                }
+
+                let steps = compute_group_transform_steps(&source_items, operation, copies);
+                if steps.is_empty() {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+
+                self.record_before_mutation(document.clone(), label);
+
+                if copies == 0 {
+                    let mut focus = Vec::with_capacity(source_items.len());
+                    for (id, sp) in &steps[0] {
+                        if let Some(layer) = document.layer_by_id_mut(*id) {
+                            layer.x_mm = sp.x_mm;
+                            layer.y_mm = sp.y_mm;
+                            layer.width_mm = sp.width_mm;
+                            layer.height_mm = sp.height_mm;
+                            layer.rotation_quarter = sp.rotation_quarter;
+                            layer.flip_h = sp.flip_h;
+                            layer.flip_v = sp.flip_v;
+                            focus.push(*id);
+                        }
+                    }
+                    Ok(CommandOutcome {
+                        label,
+                        focus_layers: focus,
+                    })
+                } else {
+                    let mut last_step_ids = Vec::new();
+                    for step in &steps {
+                        last_step_ids.clear();
+                        for (src_layer, &(_, sp)) in source_layers.iter().zip(step.iter()) {
+                            let new_id = document.alloc_layer_id();
+                            let mut dup = src_layer.clone();
+                            dup.id = new_id;
+                            dup.locked = false;
+                            dup.x_mm = sp.x_mm;
+                            dup.y_mm = sp.y_mm;
+                            dup.width_mm = sp.width_mm;
+                            dup.height_mm = sp.height_mm;
+                            dup.rotation_quarter = sp.rotation_quarter;
+                            dup.flip_h = sp.flip_h;
+                            dup.flip_v = sp.flip_v;
+                            document.layers.push(dup);
+                            last_step_ids.push(new_id);
+                        }
+                    }
+                    Ok(CommandOutcome {
+                        label,
+                        focus_layers: last_step_ids,
+                    })
+                }
             }
             DocumentCommand::ApplyLayerCrop {
                 layer_id,
@@ -1261,6 +1391,57 @@ impl CommandManager {
                 layer.flip_v = false;
 
                 Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::AddGuide {
+                orientation,
+                position_mm,
+            } => {
+                if !position_mm.is_finite() {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                self.record_before_mutation(document.clone(), label);
+                let id = document.alloc_guide_id();
+                document.guides.push(GuideLine {
+                    id,
+                    orientation,
+                    position_mm,
+                });
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::MoveGuide {
+                guide_id,
+                position_mm,
+            } => {
+                if !position_mm.is_finite() {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                let Some(existing) = document.guide_by_id(guide_id) else {
+                    return Ok(CommandOutcome::none(label));
+                };
+                if (existing.position_mm - position_mm).abs() <= 1e-4 {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+                if let Some(guide) = document.guide_by_id_mut(guide_id) {
+                    guide.position_mm = position_mm;
+                }
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::RemoveGuide { guide_id } => {
+                if document.guide_by_id(guide_id).is_none() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.guides.retain(|g| g.id != guide_id);
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::ClearAllGuides => {
+                if document.guides.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.guides.clear();
+                Ok(CommandOutcome::none(label))
             }
         }
     }
@@ -1995,5 +2176,106 @@ mod tests {
             doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(),
             vec![b, c, d, a]
         );
+    }
+
+    #[test]
+    fn apply_transformations_gandakan_berantai_satu_langkah_undo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+        let add = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddImageLayers {
+                    items: vec![dummy_loaded_image("PasFoto", 300, 400)],
+                    anchor_center_mm: None,
+                },
+            )
+            .expect("tambah foto harus sukses");
+        let id = add.focus_layers[0];
+        let orig_x = doc.layers[0].x_mm;
+
+        // Gandakan 3 kali ke kanan sejauh 35 mm dalam 1 langkah Undo
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::ApplyTransformations {
+                    layer_ids: vec![id],
+                    operation: TransformOperation::Position {
+                        x_mm: 35.0,
+                        y_mm: 0.0,
+                        relative: true,
+                        anchor: crate::core::transform::Anchor9::MiddleRight,
+                    },
+                    copies: 3,
+                },
+            )
+            .expect("apply transformations harus sukses");
+
+        assert_eq!(doc.layers.len(), 4);
+        assert_eq!(out.focus_layers.len(), 1);
+        assert!((doc.layers[1].x_mm - (orig_x + 35.0)).abs() < 1e-6);
+        assert!((doc.layers[3].x_mm - (orig_x + 105.0)).abs() < 1e-6);
+        // Fokus berpindah ke salinan terakhir agar klik Apply berikutnya langsung melanjutkan deret!
+        assert_eq!(out.focus_layers[0], doc.layers[3].id);
+
+        assert_eq!(manager.undo(&mut doc), Some("Gandakan Posisi"));
+        assert_eq!(doc.layers.len(), 1);
+    }
+
+    #[test]
+    fn guideline_tambah_geser_hapus_dan_bersihkan_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddGuide {
+                    orientation: GuideOrientation::Vertical,
+                    position_mm: 105.0,
+                },
+            )
+            .expect("tambah guideline vertikal harus sukses");
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddGuide {
+                    orientation: GuideOrientation::Horizontal,
+                    position_mm: 148.5,
+                },
+            )
+            .expect("tambah guideline horizontal harus sukses");
+        assert_eq!(doc.guides.len(), 2);
+        let first_id = doc.guides[0].id;
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::MoveGuide {
+                    guide_id: first_id,
+                    position_mm: 120.0,
+                },
+            )
+            .expect("geser guideline harus sukses");
+        assert!((doc.guides[0].position_mm - 120.0).abs() < 1e-6);
+
+        assert_eq!(manager.undo(&mut doc), Some("Geser Guideline"));
+        assert!((doc.guides[0].position_mm - 105.0).abs() < 1e-6);
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RemoveGuide { guide_id: first_id },
+            )
+            .expect("hapus 1 guideline harus sukses");
+        assert_eq!(doc.guides.len(), 1);
+
+        manager
+            .execute(&mut doc, DocumentCommand::ClearAllGuides)
+            .expect("hapus semua guideline harus sukses");
+        assert!(doc.guides.is_empty());
+
+        assert_eq!(manager.undo(&mut doc), Some("Hapus Semua Guideline"));
+        assert_eq!(doc.guides.len(), 1);
     }
 }

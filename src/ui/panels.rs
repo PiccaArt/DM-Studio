@@ -12,9 +12,10 @@ use crate::core::document::{CutMarksStyle, Document, Layer, LayerId, LayerSelect
 use crate::core::i18n::{Language, current_language, tr};
 use crate::core::layout::LayerAlignment;
 use crate::core::recent::RecentProjectEntry;
+use crate::core::units::{DisplayUnit, current_display_unit};
 use crate::ui::canvas::{
-    CanvasView, ColorSessionState, RulerUnit, TextureCacheKey, draw_transformed_image,
-    effective_layer_color, lookup_layer_texture,
+    CanvasView, ColorSessionState, TextureCacheKey, draw_transformed_image, effective_layer_color,
+    lookup_layer_texture,
 };
 use crate::ui::shortcuts::{ShortcutAction, TEMP_PAN_SHORTCUT_LABEL};
 use crate::ui::theme;
@@ -139,6 +140,13 @@ pub enum PanelEvent {
     SetLanguage(Language),
     ToggleTheme,
     ToggleFullscreen,
+    ToggleTransformations,
+    CycleDisplayUnit,
+    ToggleRulers,
+    ToggleGuides,
+    ToggleLockGuides,
+    OpenNewGuideDialog,
+    ClearAllGuides,
     OpenAboutDialog,
     ResetWorkspace,
     Quit,
@@ -158,6 +166,28 @@ fn menu_item(
     }
     let resp = ui.add_enabled(enabled, button);
     if enabled && resp.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
+/// Membantu membuat tombol menu bertanda centang (`✓`) dengan label pintasan rata kanan.
+fn menu_toggle_item(
+    ui: &mut egui::Ui,
+    checked: bool,
+    icon: &str,
+    label: &str,
+    shortcut: Option<ShortcutAction>,
+) -> bool {
+    let mark = if checked { icons::CHECK } else { "  " };
+    let mut button = egui::Button::new(format!("{mark} {icon}  {label}"));
+    if let Some(sc) = shortcut {
+        button = button.shortcut_text(sc.label());
+    }
+    let resp = ui.add(button);
+    if resp.clicked() {
         ui.close();
         true
     } else {
@@ -487,14 +517,72 @@ pub fn show_menu_bar(
                 }
                 ui.separator();
                 if let Some(c) = canvas {
-                    ui.checkbox(
-                        &mut c.show_margin_guides,
-                        format!("{}  {}", icons::RECTANGLE_DASHED, tr("menu.view.margins")),
-                    );
-                    ui.checkbox(
-                        &mut c.show_rulers,
-                        format!("{}  {}", icons::RULER, tr("menu.view.rulers")),
-                    );
+                    let active_unit_lbl = current_display_unit().short_label();
+                    if menu_toggle_item(
+                        ui,
+                        c.show_margin_guides,
+                        icons::RECTANGLE_DASHED,
+                        &tr("menu.view.margins"),
+                        None,
+                    ) {
+                        c.show_margin_guides = !c.show_margin_guides;
+                    }
+                    if menu_toggle_item(
+                        ui,
+                        c.show_rulers,
+                        icons::RULER,
+                        &format!("{} ({active_unit_lbl})", tr("menu.view.rulers_label")),
+                        Some(ShortcutAction::ToggleRulers),
+                    ) {
+                        c.show_rulers = !c.show_rulers;
+                    }
+                    ui.separator();
+                    if menu_toggle_item(
+                        ui,
+                        c.show_guides,
+                        icons::ALIGN_CENTER_HORIZONTAL,
+                        &tr("menu.view.show_guides"),
+                        Some(ShortcutAction::ToggleGuides),
+                    ) {
+                        c.show_guides = !c.show_guides;
+                    }
+                    if menu_toggle_item(
+                        ui,
+                        c.lock_guides,
+                        icons::LOCK_SIMPLE,
+                        &tr("menu.view.lock_guides"),
+                        Some(ShortcutAction::ToggleLockGuides),
+                    ) {
+                        c.lock_guides = !c.lock_guides;
+                    }
+                    if menu_toggle_item(
+                        ui,
+                        c.snap_to_guides,
+                        icons::MAGNET_STRAIGHT,
+                        &tr("menu.view.snap_guides"),
+                        None,
+                    ) {
+                        c.snap_to_guides = !c.snap_to_guides;
+                    }
+                    if menu_item(
+                        ui,
+                        icons::PLUS_CIRCLE,
+                        &tr("menu.view.new_guide"),
+                        Some(ShortcutAction::NewGuide),
+                        true,
+                    ) {
+                        event = PanelEvent::OpenNewGuideDialog;
+                    }
+                    let has_guides = ctx.document.is_some_and(|d| !d.guides.is_empty());
+                    if menu_item(
+                        ui,
+                        icons::TRASH,
+                        &tr("menu.view.clear_guides"),
+                        None,
+                        has_guides,
+                    ) {
+                        event = PanelEvent::ClearAllGuides;
+                    }
                 }
                 ui.separator();
                 let cut_marks_enabled = ctx.document.is_some_and(|d| d.cut_marks.enabled);
@@ -1044,11 +1132,25 @@ pub fn show_menu_bar(
                     .color(theme::text_muted()),
             );
             for panel_id in PanelId::ALL {
-                let st = workspace.state_mut(panel_id);
-                ui.checkbox(
-                    &mut st.visible,
-                    format!("{}  {}", panel_id.icon(), panel_id.title()),
-                );
+                let mut is_vis = workspace.state(panel_id).visible;
+                let suffix = if panel_id == PanelId::Transformations {
+                    "  (Alt+F7)"
+                } else {
+                    ""
+                };
+                if ui
+                    .checkbox(
+                        &mut is_vis,
+                        format!("{}  {}{suffix}", panel_id.icon(), panel_id.title()),
+                    )
+                    .changed()
+                {
+                    if is_vis {
+                        workspace.open_and_focus_docker(panel_id);
+                    } else {
+                        workspace.state_mut(panel_id).visible = false;
+                    }
+                }
             }
             ui.separator();
             if menu_item(
@@ -1138,14 +1240,11 @@ pub fn show_document_box_contents(ui: &mut egui::Ui, document: Option<&Document>
                     );
                     ui.end_row();
 
+                    let unit = current_display_unit();
                     ui.label(RichText::new(tr("panel.doc.size")).small().weak());
                     ui.label(
-                        RichText::new(format!(
-                            "{:.1} × {:.1} mm",
-                            document.width_mm(),
-                            document.height_mm()
-                        ))
-                        .small(),
+                        RichText::new(unit.format_dims(document.width_mm(), document.height_mm()))
+                            .small(),
                     );
                     ui.end_row();
 
@@ -1164,17 +1263,22 @@ pub fn show_document_box_contents(ui: &mut egui::Ui, document: Option<&Document>
                     if m.is_uniform() {
                         ui.label(
                             RichText::new(format!(
-                                "{:.1} mm ({})",
-                                m.top,
+                                "{} ({})",
+                                unit.format_value(m.top),
                                 tr("panel.doc.margin_uniform")
                             ))
                             .small(),
                         );
                     } else {
+                        let d = unit.decimals();
                         ui.label(
                             RichText::new(format!(
-                                "T:{:.1} B:{:.1} L:{:.1} R:{:.1} mm",
-                                m.top, m.bottom, m.left, m.right
+                                "T:{:.d$} B:{:.d$} L:{:.d$} R:{:.d$} {}",
+                                unit.from_mm(m.top),
+                                unit.from_mm(m.bottom),
+                                unit.from_mm(m.left),
+                                unit.from_mm(m.right),
+                                unit.short_label()
                             ))
                             .small(),
                         );
@@ -1182,9 +1286,7 @@ pub fn show_document_box_contents(ui: &mut egui::Ui, document: Option<&Document>
                     ui.end_row();
 
                     ui.label(RichText::new(tr("panel.doc.printable")).small().weak());
-                    ui.label(
-                        RichText::new(format!("{:.1} × {:.1} mm", area.width, area.height)).small(),
-                    );
+                    ui.label(RichText::new(unit.format_dims(area.width, area.height)).small());
                     ui.end_row();
                 });
         });
@@ -1449,17 +1551,19 @@ pub fn show_layer_box_contents(
                                             }
                                         }
 
+                                        let unit = current_display_unit();
+                                        let dim_text =
+                                            unit.format_dims(layer.width_mm, layer.height_mm);
                                         let subtitle = if layer.is_placeholder() {
-                                            format!(
-                                                "Placeholder • {:.1} × {:.1} mm",
-                                                layer.width_mm, layer.height_mm
-                                            )
+                                            format!("Placeholder • {dim_text}")
                                         } else if let Some(text_data) = layer.text_data() {
                                             format!(
-                                                "Teks • {:.0} pt ({:.0}×{:.0} mm)",
+                                                "Teks • {:.0} pt ({})",
                                                 text_data.font_size_pt,
-                                                layer.width_mm,
-                                                layer.height_mm
+                                                unit.format_compact_dims(
+                                                    layer.width_mm,
+                                                    layer.height_mm
+                                                )
                                             )
                                         } else {
                                             let mut extra = String::new();
@@ -1472,10 +1576,7 @@ pub fn show_layer_box_contents(
                                             if layer.has_orientation_transform() {
                                                 extra.push_str(" • Putar/Balik");
                                             }
-                                            format!(
-                                                "{:.1} × {:.1} mm{extra}",
-                                                layer.width_mm, layer.height_mm
-                                            )
+                                            format!("{dim_text}{extra}")
                                         };
 
                                         let mid_w = (ui.available_width() - 24.0).max(40.0);
@@ -2036,14 +2137,14 @@ pub fn show_status_bar(
         ui.label(RichText::new(tool_text).size(FOOTER_FONT_SIZE));
         ui.separator();
 
+        let active_unit = current_display_unit();
         if let Some(doc) = document {
             let (px_w, px_h) = doc.pixel_dimensions();
             ui.label(
                 RichText::new(format!(
-                    "{}: {:.1} × {:.1} mm ({px_w} × {px_h} px @ {} DPI)",
+                    "{}: {} ({px_w} × {px_h} px @ {} DPI)",
                     doc.settings.preset.short_name(),
-                    doc.width_mm(),
-                    doc.height_mm(),
+                    active_unit.format_dims(doc.width_mm(), doc.height_mm()),
                     doc.settings.dpi
                 ))
                 .size(FOOTER_FONT_SIZE),
@@ -2106,12 +2207,15 @@ pub fn show_status_bar(
                     .monospace(),
                 );
                 ui.separator();
-                let unit_lbl = c.ruler_unit.short_label();
+                let unit_lbl = active_unit.short_label();
                 if let Some((x_mm, y_mm)) = c.cursor_mm {
-                    let coord_text = match c.ruler_unit {
-                        RulerUnit::Mm => format!("X: {x_mm:6.1} mm   Y: {y_mm:6.1} mm"),
-                        RulerUnit::Cm => {
+                    let coord_text = match active_unit {
+                        DisplayUnit::Mm => format!("X: {x_mm:6.1} mm   Y: {y_mm:6.1} mm"),
+                        DisplayUnit::Cm => {
                             format!("X: {:6.2} cm   Y: {:6.2} cm", x_mm / 10.0, y_mm / 10.0)
+                        }
+                        DisplayUnit::M => {
+                            format!("X: {:6.3} m   Y: {:6.3} m", x_mm / 1000.0, y_mm / 1000.0)
                         }
                     };
                     ui.label(RichText::new(coord_text).size(FOOTER_FONT_SIZE).monospace());

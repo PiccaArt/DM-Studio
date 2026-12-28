@@ -88,7 +88,7 @@ impl GlobalSearchBox {
             self.open = true;
         }
 
-        // Badan pill kapsul penuh (sesuai gambar referensi: slate gelap di Dark / abu halus di Light)
+        // Badan pill kapsul penuh (abu-abu karbon netral di Dark / abu halus di Light)
         let pill_fill = if is_light {
             if is_focused || self.open {
                 Color32::from_rgb(255, 255, 255)
@@ -96,9 +96,9 @@ impl GlobalSearchBox {
                 Color32::from_rgb(225, 230, 238)
             }
         } else if is_focused || self.open {
-            Color32::from_rgb(42, 48, 58)
+            Color32::from_rgb(48, 48, 48)
         } else {
-            Color32::from_rgb(35, 40, 49)
+            Color32::from_rgb(38, 38, 38)
         };
         let pill_stroke = if is_focused || self.open {
             Stroke::new(1.2, p.accent_amber)
@@ -187,7 +187,7 @@ impl GlobalSearchBox {
                                 if hovered {
                                     p.accent_amber
                                 } else {
-                                    Color32::from_rgb(36, 42, 52)
+                                    Color32::from_rgb(38, 38, 38)
                                 }
                             } else if hovered {
                                 Color32::from_rgb(255, 246, 224)
@@ -197,7 +197,7 @@ impl GlobalSearchBox {
                             let icon_col = if is_light {
                                 Color32::WHITE
                             } else {
-                                Color32::from_rgb(30, 35, 44)
+                                Color32::from_rgb(30, 30, 30)
                             };
 
                             let painter = ui.painter();
@@ -956,6 +956,83 @@ pub fn build_search_catalog(ctx: SearchContext) -> Vec<SearchEntry> {
             enabled: true,
             requires_doc: false,
             event: PanelEvent::ToggleFullscreen,
+        },
+        SearchEntry {
+            title: tr("panel.transformations"),
+            category: cat_view.clone(),
+            aliases: "transformations transformasi position copies anchor corel gandakan alt+f7",
+            icon: icons::ARROWS_OUT,
+            tint: p.icon_amber,
+            shortcut: Some(ShortcutAction::ToggleTransformations.label()),
+            enabled: true,
+            requires_doc: false,
+            event: PanelEvent::ToggleTransformations,
+        },
+        SearchEntry {
+            title: tr("unit.cycle"),
+            category: cat_view.clone(),
+            aliases: "unit units satuan mm cm m milimeter sentimeter meter penggaris ruler",
+            icon: icons::RULER,
+            tint: p.icon_cyan,
+            shortcut: Some(ShortcutAction::CycleDisplayUnit.label()),
+            enabled: true,
+            requires_doc: false,
+            event: PanelEvent::CycleDisplayUnit,
+        },
+        SearchEntry {
+            title: tr("menu.view.rulers_label"),
+            category: cat_view.clone(),
+            aliases: "rulers penggaris ctrl+r show hide tampil sembunyi mistar",
+            icon: icons::RULER,
+            tint: p.icon_sky,
+            shortcut: Some(ShortcutAction::ToggleRulers.label()),
+            enabled: ctx.has_doc,
+            requires_doc: true,
+            event: PanelEvent::ToggleRulers,
+        },
+        SearchEntry {
+            title: tr("menu.view.show_guides"),
+            category: cat_view.clone(),
+            aliases: "guides guideline garis bantu photoshop corel ctrl+; show hide",
+            icon: icons::ALIGN_CENTER_HORIZONTAL,
+            tint: p.icon_cyan,
+            shortcut: Some(ShortcutAction::ToggleGuides.label()),
+            enabled: ctx.has_doc,
+            requires_doc: true,
+            event: PanelEvent::ToggleGuides,
+        },
+        SearchEntry {
+            title: tr("menu.view.lock_guides"),
+            category: cat_view.clone(),
+            aliases: "lock guides kunci guideline garis bantu ctrl+alt+;",
+            icon: icons::LOCK_SIMPLE,
+            tint: p.icon_amber,
+            shortcut: Some(ShortcutAction::ToggleLockGuides.label()),
+            enabled: ctx.has_doc,
+            requires_doc: true,
+            event: PanelEvent::ToggleLockGuides,
+        },
+        SearchEntry {
+            title: tr("menu.view.clear_guides"),
+            category: cat_view.clone(),
+            aliases: "clear delete hapus semua guideline garis bantu",
+            icon: icons::TRASH,
+            tint: p.icon_coral,
+            shortcut: None,
+            enabled: ctx.has_doc,
+            requires_doc: true,
+            event: PanelEvent::ClearAllGuides,
+        },
+        SearchEntry {
+            title: tr("menu.view.new_guide"),
+            category: cat_view.clone(),
+            aliases: "new guide guideline baru manual posisi tengah center ctrl+alt+g",
+            icon: icons::PLUS_CIRCLE,
+            tint: p.icon_emerald,
+            shortcut: Some(ShortcutAction::NewGuide.label()),
+            enabled: ctx.has_doc,
+            requires_doc: true,
+            event: PanelEvent::OpenNewGuideDialog,
         },
         SearchEntry {
             title: tr("menu.view.zoom_fit"),

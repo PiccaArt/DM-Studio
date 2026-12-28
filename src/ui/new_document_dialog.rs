@@ -13,7 +13,10 @@ use crate::core::document::{
     MarginsMm, Orientation, PaperPreset, RenderingIntent, RgbProfile,
 };
 use crate::core::i18n::tr;
-use crate::core::units::{MAX_DPI, MIN_DPI, mm_to_px_f64, px_to_mm};
+use crate::core::units::{
+    DisplayUnit as GlobalDisplayUnit, MAX_DPI, MIN_DPI, current_display_unit, mm_to_px_f64,
+    px_to_mm,
+};
 use crate::ui::shortcuts::{ShortcutAction, detect_modal_action};
 use crate::ui::theme;
 
@@ -30,22 +33,33 @@ enum DisplayUnit {
     #[default]
     Millimeters,
     Centimeters,
+    Meters,
     Inches,
     Pixels,
 }
 
 impl DisplayUnit {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Millimeters,
         Self::Centimeters,
+        Self::Meters,
         Self::Inches,
         Self::Pixels,
     ];
+
+    fn from_global(u: GlobalDisplayUnit) -> Self {
+        match u {
+            GlobalDisplayUnit::Mm => Self::Millimeters,
+            GlobalDisplayUnit::Cm => Self::Centimeters,
+            GlobalDisplayUnit::M => Self::Meters,
+        }
+    }
 
     fn combo_label(self) -> String {
         match self {
             Self::Millimeters => tr("newdoc.unit.mm"),
             Self::Centimeters => tr("newdoc.unit.cm"),
+            Self::Meters => tr("unit.meters"),
             Self::Inches => tr("newdoc.unit.in"),
             Self::Pixels => tr("newdoc.unit.px"),
         }
@@ -55,6 +69,7 @@ impl DisplayUnit {
         match self {
             Self::Millimeters => " mm",
             Self::Centimeters => " cm",
+            Self::Meters => " m",
             Self::Inches => " in",
             Self::Pixels => " px",
         }
@@ -64,6 +79,7 @@ impl DisplayUnit {
         match self {
             Self::Millimeters => 1,
             Self::Centimeters | Self::Inches => 2,
+            Self::Meters => 3,
             Self::Pixels => 0,
         }
     }
@@ -72,6 +88,7 @@ impl DisplayUnit {
         match self {
             Self::Millimeters => 0.5,
             Self::Centimeters => 0.05,
+            Self::Meters => 0.002,
             Self::Inches => 0.02,
             Self::Pixels => 2.0,
         }
@@ -81,6 +98,7 @@ impl DisplayUnit {
         match self {
             Self::Millimeters => mm,
             Self::Centimeters => mm / 10.0,
+            Self::Meters => mm / 1000.0,
             Self::Inches => mm / 25.4,
             Self::Pixels => mm_to_px_f64(mm, dpi).round(),
         }
@@ -90,6 +108,7 @@ impl DisplayUnit {
         match self {
             Self::Millimeters => val,
             Self::Centimeters => val * 10.0,
+            Self::Meters => val * 1000.0,
             Self::Inches => val * 25.4,
             Self::Pixels => px_to_mm(val, dpi),
         }
@@ -236,6 +255,7 @@ impl NewDocumentDialog {
         settings.name = format!("Tanpa Judul {next_doc_number}");
         self.mode = DocumentDialogMode::CreateNew;
         self.preset_profile = DocumentPresetProfile::Custom;
+        self.display_unit = DisplayUnit::from_global(current_display_unit());
         self.page_count = 1;
         self.uniform_margin = settings.margins.is_uniform();
         self.uniform_margin_mm = settings.margins.top;
@@ -249,6 +269,7 @@ impl NewDocumentDialog {
     pub fn open_edit(&mut self, current: &DocumentSettings) {
         self.mode = DocumentDialogMode::EditCurrent;
         self.preset_profile = DocumentPresetProfile::Custom;
+        self.display_unit = DisplayUnit::from_global(current_display_unit());
         self.page_count = 1;
         self.uniform_margin = current.margins.is_uniform();
         self.uniform_margin_mm = current.margins.top;
@@ -294,15 +315,25 @@ impl NewDocumentDialog {
         let field_w = 290.0_f32;
 
         let mut window_open = true;
-        egui::Window::new(window_title)
+        egui::Window::new(&window_title)
             .id(egui::Id::unique("new_document_dialog_window"))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .movable(true)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen_rect.center())
+            .constrain_to(screen_rect)
+            .frame(theme::dialog_window_frame())
             .fixed_size([470.0, 0.0])
             .order(egui::Order::Foreground)
-            .open(&mut window_open)
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if theme::dialog_header_bar(ui, &window_title, true) {
+                    window_open = false;
+                }
+                theme::dialog_body_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 6.0;
 
                 // =============================================================
@@ -655,19 +686,23 @@ impl NewDocumentDialog {
                         });
                         ui.end_row();
 
-                        // Margin Cetak (mm)
+                        // Margin Cetak (mengikuti satuan global mm / cm / m)
+                        let margin_unit = current_display_unit();
                         right_label(ui, label_col_w, &tr("newdoc.margin"));
                         ui.horizontal(|ui| {
                             if self.uniform_margin {
+                                let mut m_disp = margin_unit.from_mm(self.uniform_margin_mm);
                                 let resp = ui.add_sized(
-                                    Vec2::new(82.0, 22.0),
-                                    egui::DragValue::new(&mut self.uniform_margin_mm)
-                                        .speed(0.5)
-                                        .range(0.0..=500.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" mm"),
+                                    Vec2::new(86.0, 22.0),
+                                    egui::DragValue::new(&mut m_disp)
+                                        .speed(margin_unit.drag_speed())
+                                        .range(0.0..=margin_unit.from_mm(500.0))
+                                        .fixed_decimals(margin_unit.decimals())
+                                        .suffix(margin_unit.suffix()),
                                 );
                                 if resp.changed() {
+                                    self.uniform_margin_mm =
+                                        margin_unit.to_mm(m_disp).clamp(0.0, 500.0);
                                     self.settings.margins =
                                         MarginsMm::uniform(self.uniform_margin_mm);
                                     self.error_message = None;
@@ -698,20 +733,26 @@ impl NewDocumentDialog {
                                     ("Ka:", &mut self.settings.margins.right),
                                 ] {
                                     ui.label(RichText::new(lbl).small().color(theme::text_muted()));
+                                    let mut side_disp = margin_unit.from_mm(*val);
                                     if ui
                                         .add_sized(
-                                            Vec2::new(50.0, 20.0),
-                                            egui::DragValue::new(val)
-                                                .speed(0.5)
-                                                .range(0.0..=500.0)
-                                                .fixed_decimals(1),
+                                            Vec2::new(54.0, 20.0),
+                                            egui::DragValue::new(&mut side_disp)
+                                                .speed(margin_unit.drag_speed())
+                                                .range(0.0..=margin_unit.from_mm(500.0))
+                                                .fixed_decimals(margin_unit.decimals()),
                                         )
                                         .changed()
                                     {
+                                        *val = margin_unit.to_mm(side_disp).clamp(0.0, 500.0);
                                         self.error_message = None;
                                     }
                                 }
-                                ui.label(RichText::new("mm").small().color(theme::text_muted()));
+                                ui.label(
+                                    RichText::new(margin_unit.short_label())
+                                        .small()
+                                        .color(theme::text_muted()),
+                                );
                             });
                             ui.end_row();
                         }
@@ -912,6 +953,7 @@ impl NewDocumentDialog {
                     if batal_btn.clicked() {
                         cancel_requested = true;
                     }
+                });
                 });
             });
 

@@ -11,6 +11,7 @@ use crate::core::document::{Document, LayerId, MIN_LAYER_MM};
 use crate::core::i18n::tr;
 use crate::core::system_fonts::{rescan_system_fonts, system_font_catalog};
 use crate::core::text::{MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, TextAlign, TextLayerData};
+use crate::core::units::current_display_unit;
 use crate::ui::canvas::{
     CanvasView, ColorSessionState, CropSessionState, FreeTransformState, TextSessionState,
 };
@@ -203,23 +204,29 @@ fn show_move_options(
 
     let editable = !layer.locked;
     let aspect = layer.aspect_ratio();
+    let unit = current_display_unit();
     let mut x_mm = layer.x_mm;
     let mut y_mm = layer.y_mm;
     let mut w_mm = layer.width_mm;
     let mut h_mm = layer.height_mm;
+    let mut x_disp = unit.from_mm(x_mm);
+    let mut y_disp = unit.from_mm(y_mm);
+    let mut w_disp = unit.from_mm(w_mm);
+    let mut h_disp = unit.from_mm(h_mm);
     let mut changed = false;
 
     ui.label(RichText::new("X").small().weak());
     if ui
         .add_enabled(
             editable,
-            egui::DragValue::new(&mut x_mm)
-                .speed(0.5)
-                .fixed_decimals(1)
-                .suffix(" mm"),
+            egui::DragValue::new(&mut x_disp)
+                .speed(unit.drag_speed())
+                .fixed_decimals(unit.decimals())
+                .suffix(unit.suffix()),
         )
         .changed()
     {
+        x_mm = unit.to_mm(x_disp);
         changed = true;
     }
 
@@ -227,13 +234,14 @@ fn show_move_options(
     if ui
         .add_enabled(
             editable,
-            egui::DragValue::new(&mut y_mm)
-                .speed(0.5)
-                .fixed_decimals(1)
-                .suffix(" mm"),
+            egui::DragValue::new(&mut y_disp)
+                .speed(unit.drag_speed())
+                .fixed_decimals(unit.decimals())
+                .suffix(unit.suffix()),
         )
         .changed()
     {
+        y_mm = unit.to_mm(y_disp);
         changed = true;
     }
 
@@ -243,14 +251,15 @@ fn show_move_options(
     if ui
         .add_enabled(
             editable,
-            egui::DragValue::new(&mut w_mm)
-                .speed(0.5)
-                .range(MIN_LAYER_MM..=2000.0)
-                .fixed_decimals(1)
-                .suffix(" mm"),
+            egui::DragValue::new(&mut w_disp)
+                .speed(unit.drag_speed())
+                .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+                .fixed_decimals(unit.decimals())
+                .suffix(unit.suffix()),
         )
         .changed()
     {
+        w_mm = unit.to_mm(w_disp).clamp(MIN_LAYER_MM, 2000.0);
         if layer.keep_aspect_ratio && aspect > 1e-6 {
             h_mm = (w_mm / aspect).max(MIN_LAYER_MM);
         }
@@ -281,14 +290,15 @@ fn show_move_options(
     if ui
         .add_enabled(
             editable,
-            egui::DragValue::new(&mut h_mm)
-                .speed(0.5)
-                .range(MIN_LAYER_MM..=2000.0)
-                .fixed_decimals(1)
-                .suffix(" mm"),
+            egui::DragValue::new(&mut h_disp)
+                .speed(unit.drag_speed())
+                .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+                .fixed_decimals(unit.decimals())
+                .suffix(unit.suffix()),
         )
         .changed()
     {
+        h_mm = unit.to_mm(h_disp).clamp(MIN_LAYER_MM, 2000.0);
         if layer.keep_aspect_ratio && aspect > 1e-6 {
             w_mm = (h_mm * aspect).max(MIN_LAYER_MM);
         }
@@ -457,16 +467,17 @@ fn show_free_transform_options(ui: &mut egui::Ui, ft: &mut FreeTransformState) -
     } else {
         1.0
     };
-    let mut input_w = ft.width_mm;
-    let mut input_h = ft.height_mm;
+    let unit = current_display_unit();
+    let mut input_w = unit.from_mm(ft.width_mm);
+    let mut input_h = unit.from_mm(ft.height_mm);
 
     ui.label(RichText::new("L").small().weak());
     let w_resp = ui.add(
         egui::DragValue::new(&mut input_w)
-            .speed(0.5)
-            .range(MIN_LAYER_MM..=2000.0)
-            .fixed_decimals(1)
-            .suffix(" mm"),
+            .speed(unit.drag_speed())
+            .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+            .fixed_decimals(unit.decimals())
+            .suffix(unit.suffix()),
     );
 
     let link_icon = if ft.link_aspect {
@@ -489,19 +500,19 @@ fn show_free_transform_options(ui: &mut egui::Ui, ft: &mut FreeTransformState) -
     ui.label(RichText::new("T").small().weak());
     let h_resp = ui.add(
         egui::DragValue::new(&mut input_h)
-            .speed(0.5)
-            .range(MIN_LAYER_MM..=2000.0)
-            .fixed_decimals(1)
-            .suffix(" mm"),
+            .speed(unit.drag_speed())
+            .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+            .fixed_decimals(unit.decimals())
+            .suffix(unit.suffix()),
     );
 
     if w_resp.changed() {
-        ft.width_mm = input_w.clamp(MIN_LAYER_MM, 2000.0);
+        ft.width_mm = unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
         if ft.link_aspect {
             ft.height_mm = (ft.width_mm / current_ratio).clamp(MIN_LAYER_MM, 2000.0);
         }
     } else if h_resp.changed() {
-        ft.height_mm = input_h.clamp(MIN_LAYER_MM, 2000.0);
+        ft.height_mm = unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
         if ft.link_aspect {
             ft.width_mm = (ft.height_mm * current_ratio).clamp(MIN_LAYER_MM, 2000.0);
         }
@@ -540,9 +551,10 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
     theme::draw_tool_badge(ui, &tr("opt.badge.crop"));
     ui.separator();
 
+    let unit = current_display_unit();
     // Dropdown preset lengkap (Umum, Pas Foto, 2R–10R Jumbo)
     let combo_label = if let Some((cw, ch)) = cs.custom_size_mm {
-        format!("Kustom ({cw:.0}×{ch:.0} mm)")
+        format!("Kustom ({})", unit.format_compact_dims(cw, ch))
     } else {
         cs.preset.detailed_label().to_owned()
     };
@@ -586,17 +598,17 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
 
     // Input L, Link/Unlink, T
     let (_, _, out_w, out_h) = cs.computed_result_rect_mm();
-    let mut input_w = out_w;
-    let mut input_h = out_h;
+    let mut input_w = unit.from_mm(out_w);
+    let mut input_h = unit.from_mm(out_h);
     let current_ratio = if out_h > 1e-6 { out_w / out_h } else { 1.0 };
 
     ui.label(RichText::new("L").small().weak());
     let w_resp = ui.add(
         egui::DragValue::new(&mut input_w)
-            .speed(0.5)
-            .range(MIN_LAYER_MM..=2000.0)
-            .fixed_decimals(1)
-            .suffix(" mm"),
+            .speed(unit.drag_speed())
+            .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+            .fixed_decimals(unit.decimals())
+            .suffix(unit.suffix()),
     );
 
     let link_icon = if cs.link_size_ratio {
@@ -619,26 +631,28 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
     ui.label(RichText::new("T").small().weak());
     let h_resp = ui.add(
         egui::DragValue::new(&mut input_h)
-            .speed(0.5)
-            .range(MIN_LAYER_MM..=2000.0)
-            .fixed_decimals(1)
-            .suffix(" mm"),
+            .speed(unit.drag_speed())
+            .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+            .fixed_decimals(unit.decimals())
+            .suffix(unit.suffix()),
     );
 
     if w_resp.changed() {
+        let w_mm = unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
         let final_h = if cs.link_size_ratio {
-            (input_w / current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+            (w_mm / current_ratio).clamp(MIN_LAYER_MM, 2000.0)
         } else {
-            input_h
+            unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0)
         };
-        cs.set_custom_size_mm(input_w, final_h);
+        cs.set_custom_size_mm(w_mm, final_h);
     } else if h_resp.changed() {
+        let h_mm = unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
         let final_w = if cs.link_size_ratio {
-            (input_h * current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+            (h_mm * current_ratio).clamp(MIN_LAYER_MM, 2000.0)
         } else {
-            input_w
+            unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0)
         };
-        cs.set_custom_size_mm(final_w, input_h);
+        cs.set_custom_size_mm(final_w, h_mm);
     }
 
     if cs.preset != CropPreset::Free || cs.custom_size_mm.is_some() {

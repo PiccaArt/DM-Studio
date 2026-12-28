@@ -2,7 +2,9 @@
 //! Pengguna bisa menambahkan 1 bingkai atau langsung membuat grid template slot siap pakai
 //! untuk drag & drop foto secara manual.
 
-use eframe::egui::{self, Align2, Color32, RichText};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, Vec2,
+};
 use egui_phosphor::regular as icons;
 
 use crate::core::crop::CropPreset;
@@ -12,6 +14,7 @@ use crate::core::layout::{
     AutoLayoutOptions, OccupiedRectMm, compute_continue_grid_positions,
     compute_grid_repeat_positions, max_grid_capacity,
 };
+use crate::core::units::{DisplayUnit, current_display_unit, set_display_unit};
 use crate::ui::shortcuts::{ShortcutAction, detect_modal_action};
 use crate::ui::theme;
 
@@ -76,6 +79,10 @@ impl PlaceholderDialog {
     }
 
     fn resolved_size_and_label(&self) -> (f64, f64, String) {
+        self.resolved_size_and_label_with_unit(current_display_unit())
+    }
+
+    fn resolved_size_and_label_with_unit(&self, unit: DisplayUnit) -> (f64, f64, String) {
         match self.choice {
             PlaceholderPresetChoice::Standard(preset) => {
                 let (w, h) = preset.size_mm(self.landscape).unwrap_or((30.0, 40.0));
@@ -93,7 +100,7 @@ impl PlaceholderDialog {
                         self.custom_h_mm.max(MIN_LAYER_MM),
                     )
                 };
-                (w, h, format!("{w:.0}×{h:.0} mm"))
+                (w, h, unit.format_compact_dims(w, h))
             }
         }
     }
@@ -125,38 +132,55 @@ impl PlaceholderDialog {
         self.slot_count = self.slot_count.clamp(1, upper);
 
         let mut window_open = true;
-        egui::Window::new(format!("{}  {}", icons::IMAGE_SQUARE, tr("ph.window_title")))
+        let dialog_title = format!("{}  {}", icons::IMAGE_SQUARE, tr("ph.window_title"));
+        egui::Window::new(&dialog_title)
             .id(egui::Id::unique("placeholder_dialog_window"))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .movable(true)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen_rect.center())
+            .constrain_to(screen_rect)
+            .frame(theme::dialog_window_frame())
             .fixed_size([490.0, 0.0])
             .order(egui::Order::Foreground)
-            .open(&mut window_open)
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if theme::dialog_header_bar(ui, &dialog_title, true) {
+                    window_open = false;
+                }
+                theme::dialog_body_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 8.0;
 
-                // --- 1. Pilihan Preset Pas Foto ---
+                // --- 1. Pilihan Preset Pas Foto (Kartu Pratinjau Grid Mini 2×3 cm, 3×4 cm, 4×6 cm) ---
                 ui.label(
                     RichText::new(tr("ph.section_pasfoto"))
                         .size(10.5)
                         .strong()
                         .color(theme::text_secondary()),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    for &preset in CropPreset::pas_foto_presets() {
+                let doc_is_landscape = document.width_mm() > document.height_mm();
+                let pas_presets = CropPreset::pas_foto_presets();
+                let card_gap = 8.0_f32;
+                let card_w = ((ui.available_width()
+                    - card_gap * (pas_presets.len().saturating_sub(1)) as f32)
+                    / pas_presets.len().max(1) as f32)
+                    .floor()
+                    .max(96.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = card_gap;
+                    for &preset in pas_presets {
                         let selected = self.choice == PlaceholderPresetChoice::Standard(preset);
-                        if ui
-                            .selectable_label(selected, preset.detailed_label())
-                            .clicked()
-                        {
+                        if draw_pas_foto_grid_card(ui, preset, selected, doc_is_landscape, card_w) {
                             self.choice = PlaceholderPresetChoice::Standard(preset);
                             self.error_message = None;
                         }
                     }
                 });
 
-                // --- 2. Pilihan Preset Seri R (2R – 10R Jumbo) ---
+                // --- 2. Pilihan Preset Seri R (2R – 10R Jumbo) + Kustom (mm / cm) ---
                 ui.label(
                     RichText::new(tr("ph.section_r"))
                         .size(10.5)
@@ -177,7 +201,7 @@ impl PlaceholderDialog {
                     }
                     let custom_sel = self.choice == PlaceholderPresetChoice::Custom;
                     if ui
-                        .selectable_label(custom_sel, format!("{} (mm)", tr("ph.section_custom")))
+                        .selectable_label(custom_sel, tr("ph.section_custom"))
                         .clicked()
                     {
                         self.choice = PlaceholderPresetChoice::Custom;
@@ -185,24 +209,80 @@ impl PlaceholderDialog {
                     }
                 });
 
+                let active_unit = current_display_unit();
                 if self.choice == PlaceholderPresetChoice::Custom {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let min_val = active_unit.from_mm(MIN_LAYER_MM);
+                        let max_val = active_unit.from_mm(1000.0);
+
+                        let mut w_disp = active_unit.from_mm(self.custom_w_mm);
+                        let mut h_disp = active_unit.from_mm(self.custom_h_mm);
+
                         ui.label(tr("newdoc.width"));
-                        ui.add(
-                            egui::DragValue::new(&mut self.custom_w_mm)
-                                .speed(1.0)
-                                .range(MIN_LAYER_MM..=1000.0)
-                                .fixed_decimals(1)
-                                .suffix(" mm"),
-                        );
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut w_disp)
+                                    .speed(active_unit.drag_speed())
+                                    .range(min_val..=max_val)
+                                    .fixed_decimals(active_unit.decimals())
+                                    .suffix(active_unit.suffix()),
+                            )
+                            .changed()
+                        {
+                            self.custom_w_mm = active_unit.to_mm(w_disp).clamp(MIN_LAYER_MM, 1000.0);
+                        }
+
                         ui.label(tr("newdoc.height"));
-                        ui.add(
-                            egui::DragValue::new(&mut self.custom_h_mm)
-                                .speed(1.0)
-                                .range(MIN_LAYER_MM..=1000.0)
-                                .fixed_decimals(1)
-                                .suffix(" mm"),
-                        );
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut h_disp)
+                                    .speed(active_unit.drag_speed())
+                                    .range(min_val..=max_val)
+                                    .fixed_decimals(active_unit.decimals())
+                                    .suffix(active_unit.suffix()),
+                            )
+                            .changed()
+                        {
+                            self.custom_h_mm = active_unit.to_mm(h_disp).clamp(MIN_LAYER_MM, 1000.0);
+                        }
+
+                        ui.add_space(4.0);
+                        for unit in DisplayUnit::ALL {
+                            let active = active_unit == unit;
+                            let fill = if active {
+                                theme::accent_amber_fill()
+                            } else {
+                                theme::bg_control()
+                            };
+                            let stroke = if active {
+                                Stroke::new(1.0, theme::accent_amber_border())
+                            } else {
+                                Stroke::new(1.0, theme::border_subtle())
+                            };
+                            let col = if active {
+                                theme::accent_amber()
+                            } else {
+                                theme::text_secondary()
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(unit.short_label())
+                                    .size(11.5)
+                                    .strong()
+                                    .color(col),
+                            )
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
+                            .min_size(Vec2::new(30.0, 22.0));
+                            if ui
+                                .add(btn)
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                set_display_unit(unit);
+                            }
+                        }
                     });
                 }
 
@@ -245,13 +325,19 @@ impl PlaceholderDialog {
                         ui.end_row();
 
                         ui.label(tr("ph.gap"));
-                        ui.add(
-                            egui::DragValue::new(&mut self.gap_mm)
-                                .speed(0.5)
-                                .range(0.0..=50.0)
-                                .fixed_decimals(1)
-                                .suffix(" mm"),
-                        );
+                        let mut gap_disp = active_unit.from_mm(self.gap_mm);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut gap_disp)
+                                    .speed(active_unit.drag_speed())
+                                    .range(0.0..=active_unit.from_mm(50.0))
+                                    .fixed_decimals(active_unit.decimals())
+                                    .suffix(active_unit.suffix()),
+                            )
+                            .changed()
+                        {
+                            self.gap_mm = active_unit.to_mm(gap_disp).clamp(0.0, 50.0);
+                        }
                         ui.end_row();
                     });
 
@@ -269,9 +355,10 @@ impl PlaceholderDialog {
                         ui.set_min_width(ui.available_width());
                         ui.label(
                             RichText::new(format!(
-                                "{}  {} slot \"{preset_label}\" ({slot_w:.1} × {slot_h:.1} mm)",
+                                "{}  {} slot \"{preset_label}\" ({})",
                                 icons::INFO,
-                                self.slot_count
+                                self.slot_count,
+                                active_unit.format_dims(slot_w, slot_h)
                             ))
                             .small(),
                         );
@@ -312,6 +399,7 @@ impl PlaceholderDialog {
                     {
                         cancel_requested = true;
                     }
+                });
                 });
             });
 
@@ -391,5 +479,149 @@ impl PlaceholderDialog {
                 center_in_printable_area: self.center_grid,
             },
         )
+    }
+}
+
+/// Menggambar kartu pilihan Pas Foto (`2×3 cm`, `3×4 cm`, `4×6 cm`) lengkap dengan ilustrasi
+/// kertas & grid mini bergaya kartu template Welcome Screen.
+fn draw_pas_foto_grid_card(
+    ui: &mut egui::Ui,
+    preset: CropPreset,
+    selected: bool,
+    doc_is_landscape: bool,
+    width: f32,
+) -> bool {
+    let size = Vec2::new(width, 96.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let bg = if selected {
+        theme::accent_amber_fill()
+    } else if hovered {
+        theme::bg_control_hover()
+    } else {
+        theme::bg_control()
+    };
+    let border = if selected {
+        Stroke::new(1.5, theme::accent_amber())
+    } else if hovered {
+        Stroke::new(1.0, theme::accent_amber_border())
+    } else {
+        Stroke::new(1.0, theme::border_subtle())
+    };
+
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), bg);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(theme::CARD_RADIUS),
+        border,
+        egui::StrokeKind::Inside,
+    );
+
+    // Ilustrasi kertas mini & grid kotak slot (gaya template Welcome Screen)
+    let preview_area = Rect::from_min_size(
+        Pos2::new(rect.min.x + 8.0, rect.min.y + 7.0),
+        Vec2::new(width - 16.0, 62.0),
+    );
+    let paper_sz = if doc_is_landscape {
+        Vec2::new(62.0, 44.0)
+    } else {
+        Vec2::new(42.0, 58.0)
+    };
+    let paper_r = Rect::from_center_size(preview_area.center(), paper_sz);
+    p.rect_filled(paper_r, 1.5, Color32::WHITE);
+    p.rect_stroke(
+        paper_r,
+        1.5,
+        Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 55)),
+        egui::StrokeKind::Outside,
+    );
+
+    let (base_cols, base_rows) = match preset {
+        CropPreset::PasFoto2x3 => (6_usize, 6_usize),
+        CropPreset::PasFoto3x4 => (5, 5),
+        CropPreset::PasFoto4x6 => (4, 4),
+        _ => (4, 4),
+    };
+    let (g_cols, g_rows) = if doc_is_landscape {
+        (base_rows, base_cols)
+    } else {
+        (base_cols, base_rows)
+    };
+
+    let inner = paper_r.shrink(3.0);
+    let cell_gap = 1.4_f32;
+    let cell_w =
+        ((inner.width() - (g_cols.saturating_sub(1)) as f32 * cell_gap) / g_cols as f32).max(2.0);
+    let cell_h =
+        ((inner.height() - (g_rows.saturating_sub(1)) as f32 * cell_gap) / g_rows as f32).max(2.0);
+    let cell_col = Color32::from_rgb(198, 214, 236);
+    for r in 0..g_rows {
+        for c in 0..g_cols {
+            let cr = Rect::from_min_size(
+                Pos2::new(
+                    inner.min.x + c as f32 * (cell_w + cell_gap),
+                    inner.min.y + r as f32 * (cell_h + cell_gap),
+                ),
+                Vec2::new(cell_w, cell_h),
+            );
+            p.rect_filled(cr, 0.5, cell_col);
+        }
+    }
+
+    // Label singkat tanpa "Pas Foto" dan tanpa tanda kurung: "2×3 cm", "3×4 cm", "4×6 cm"
+    let short_text = match preset {
+        CropPreset::PasFoto2x3 => "2×3 cm",
+        CropPreset::PasFoto3x4 => "3×4 cm",
+        CropPreset::PasFoto4x6 => "4×6 cm",
+        _ => preset.short_label(),
+    };
+    let text_col = if selected {
+        theme::accent_amber()
+    } else {
+        theme::text_primary()
+    };
+    p.text(
+        Pos2::new(rect.center().x, rect.max.y - 13.0),
+        Align2::CENTER_CENTER,
+        short_text,
+        egui::FontId::proportional(12.5),
+        text_col,
+    );
+
+    resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_kustom_mendukung_mm_cm_meter_dengan_penyimpanan_mm() {
+        let dlg = PlaceholderDialog {
+            choice: PlaceholderPresetChoice::Custom,
+            custom_w_mm: 50.0,
+            custom_h_mm: 75.0,
+            ..Default::default()
+        };
+
+        let (w_mm, h_mm, lbl_mm) = dlg.resolved_size_and_label_with_unit(DisplayUnit::Mm);
+        assert!((w_mm - 50.0).abs() < 1e-6);
+        assert!((h_mm - 75.0).abs() < 1e-6);
+        assert_eq!(lbl_mm, "50×75 mm");
+
+        let (w_cm_mm, h_cm_mm, lbl_cm) = dlg.resolved_size_and_label_with_unit(DisplayUnit::Cm);
+        assert!((w_cm_mm - 50.0).abs() < 1e-6);
+        assert!((h_cm_mm - 75.0).abs() < 1e-6);
+        assert_eq!(lbl_cm, "5×7.5 cm");
+
+        let (w_m_mm, h_m_mm, lbl_m) = dlg.resolved_size_and_label_with_unit(DisplayUnit::M);
+        assert!((w_m_mm - 50.0).abs() < 1e-6);
+        assert!((h_m_mm - 75.0).abs() < 1e-6);
+        assert_eq!(lbl_m, "0.05×0.075 m");
     }
 }

@@ -3,7 +3,7 @@
 //! tombol kerja inti: Alat Utama, Transformasi (Ubah Ukuran, Putar, Flip, Tengah),
 //! Perataan (Alignment 6 arah), dan Utilitas Foto/Garis Potong.
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, CursorIcon, FontId, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
 
 use crate::core::i18n::tr;
@@ -173,7 +173,9 @@ pub fn show_toolbar_contents(
         1
     };
 
-    let btn_size = Vec2::splat(if cols == 1 { 34.0 } else { 32.0 });
+    let btn_size = Vec2::splat(if cols == 1 { 36.0 } else { 34.0 });
+    let primary_icon_size = if cols == 1 { 21.0 } else { 20.0 };
+    let action_icon_size = if cols == 1 { 19.5 } else { 19.0 };
 
     egui::ScrollArea::vertical()
         .id_salt("toolbox_vertical_scroll")
@@ -185,7 +187,7 @@ pub fn show_toolbar_contents(
             // =================================================================
             // GRUP 1: ALAT UTAMA (6)
             // =================================================================
-            render_button_grid(ui, cols, Tool::all().len(), |ui, idx| {
+            render_button_grid(ui, cols, btn_size.x, Tool::all().len(), |ui, idx| {
                 let tool = Tool::all()[idx];
                 let is_selected = if temp_pan_active {
                     tool == Tool::Hand
@@ -193,39 +195,23 @@ pub fn show_toolbar_contents(
                     tool == active_tool
                 };
                 let available = tool.is_available();
-
-                let fill = if is_selected {
-                    theme::accent_amber_fill()
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let stroke = if is_selected {
-                    Stroke::new(1.0, theme::accent_amber())
-                } else {
-                    Stroke::NONE
-                };
-                let text_color = if !available {
-                    theme::text_muted()
-                } else if is_selected {
-                    theme::accent_amber()
+                let icon_col = if !available {
+                    theme::icon_disabled()
                 } else {
                     tool.accent_color()
                 };
-
-                let button =
-                    egui::Button::new(RichText::new(tool.icon()).size(17.5).color(text_color))
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
-                        .min_size(btn_size);
-
-                let response = ui.add_enabled(available, button);
                 let tooltip_text = tool.tooltip();
-                let response = response
-                    .on_hover_text(&tooltip_text)
-                    .on_disabled_hover_text(&tooltip_text);
 
-                if available && response.clicked() {
+                if draw_recessed_tool_button(
+                    ui,
+                    btn_size,
+                    tool.icon(),
+                    primary_icon_size,
+                    icon_col,
+                    available,
+                    is_selected,
+                    &tooltip_text,
+                ) {
                     event = ToolbarEvent::SelectTool(tool);
                 }
             });
@@ -308,7 +294,14 @@ pub fn show_toolbar_contents(
                     ev: ToolbarEvent::FlipVertical,
                 },
             ];
-            render_action_group(ui, cols, btn_size, &transform_btns, &mut event);
+            render_action_group(
+                ui,
+                cols,
+                btn_size,
+                action_icon_size,
+                &transform_btns,
+                &mut event,
+            );
 
             ui.add_space(4.0);
             ui.separator();
@@ -372,7 +365,14 @@ pub fn show_toolbar_contents(
                     ev: ToolbarEvent::Align(LayerAlignment::Bottom),
                 },
             ];
-            render_action_group(ui, cols, btn_size, &align_btns, &mut event);
+            render_action_group(
+                ui,
+                cols,
+                btn_size,
+                action_icon_size,
+                &align_btns,
+                &mut event,
+            );
 
             ui.add_space(4.0);
             ui.separator();
@@ -427,7 +427,7 @@ pub fn show_toolbar_contents(
                     ev: ToolbarEvent::ToggleCutMarks,
                 },
             ];
-            render_action_group(ui, cols, btn_size, &util_btns, &mut event);
+            render_action_group(ui, cols, btn_size, action_icon_size, &util_btns, &mut event);
 
             ui.add_space(6.0);
         });
@@ -439,51 +439,153 @@ fn render_action_group(
     ui: &mut egui::Ui,
     cols: usize,
     btn_size: Vec2,
+    icon_size: f32,
     items: &[ActionIconBtn],
     event: &mut ToolbarEvent,
 ) {
-    render_button_grid(ui, cols, items.len(), |ui, idx| {
+    render_button_grid(ui, cols, btn_size.x, items.len(), |ui, idx| {
         let item = &items[idx];
         let col = if !item.enabled {
-            Color32::from_rgb(64, 68, 80)
-        } else if item.highlighted {
-            theme::accent_amber()
+            theme::icon_disabled()
         } else {
             item.tint
         };
-        let fill = if item.highlighted {
-            theme::accent_amber_fill()
-        } else {
-            Color32::TRANSPARENT
-        };
-        let stroke = if item.highlighted {
-            Stroke::new(1.0, theme::accent_amber_border())
-        } else {
-            Stroke::NONE
-        };
-        let rich = RichText::new(item.icon).size(16.5).color(col);
-
-        let resp = ui
-            .add_enabled(
-                item.enabled,
-                egui::Button::new(rich)
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
-                    .min_size(btn_size),
-            )
-            .on_hover_text(&item.tooltip)
-            .on_disabled_hover_text(&item.tooltip);
-        if item.enabled && resp.clicked() {
+        if draw_recessed_tool_button(
+            ui,
+            btn_size,
+            item.icon,
+            icon_size,
+            col,
+            item.enabled,
+            item.highlighted,
+            &item.tooltip,
+        ) {
             *event = item.ev;
         }
     });
 }
 
-/// Membantu menyusun tombol menjadi `cols` kolom yang rata tengah dan rapi.
+/// Menggambar tombol alat bergaya **cekung ke dalam (*recessed inset bevel*) ala Photoshop**
+/// tanpa warna sorotan — saat aktif atau ditekan, permukaan masuk ke dalam dengan bayangan atas-kiri
+/// dan pantulan tepi bawah-kanan yang halus.
+#[allow(clippy::too_many_arguments)]
+fn draw_recessed_tool_button(
+    ui: &mut egui::Ui,
+    btn_size: Vec2,
+    icon: &str,
+    icon_size: f32,
+    idle_icon_color: Color32,
+    enabled: bool,
+    selected: bool,
+    tooltip: &str,
+) -> bool {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(btn_size, sense);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let sunken = enabled && (selected || pressed);
+
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let is_light = theme::is_light_theme();
+    let radius = CornerRadius::same(4);
+    let painter = ui.painter();
+
+    if sunken {
+        // 1) Halo luar sangat tipis & lembut mengelilingi seluruh tepi cekungan (membuat cekungan menyatu halus)
+        let outer_glow = if is_light {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 170)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+        };
+        painter.rect_stroke(
+            rect.expand(0.8),
+            CornerRadius::same(5),
+            Stroke::new(1.0, outer_glow),
+            egui::StrokeKind::Inside,
+        );
+
+        // 2) Isi permukaan cekung seragam tema (#181818 di Dark / #E6EAF2 di Light)
+        let fill = if is_light {
+            Color32::from_rgb(230, 234, 242)
+        } else {
+            theme::bg_chrome()
+        };
+        painter.rect_filled(rect, radius, fill);
+
+        // 3) Inner shadow lembut bertingkat mengitari seluruh tepi dalam (tanpa garis patah/solid!)
+        let (a1, a2, a3) = if is_light {
+            (58_u8, 24_u8, 10_u8)
+        } else {
+            (135_u8, 52_u8, 22_u8)
+        };
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, Color32::from_black_alpha(a1)),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(3),
+            Stroke::new(1.0, Color32::from_black_alpha(a2)),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_stroke(
+            rect.shrink(2.0),
+            CornerRadius::same(2),
+            Stroke::new(1.0, Color32::from_black_alpha(a3)),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
+        painter.rect_filled(rect, radius, theme::bg_control_hover());
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, theme::border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let final_icon_color = if !enabled {
+        theme::icon_disabled()
+    } else {
+        idle_icon_color
+    };
+
+    // Hitung batas piksel gambar ikon asli (`mesh_bounds`) agar pusat bentuk visual ikon
+    // jatuh TEPAT 0.0 px di tengah kotak cekungan (bebas offset baseline font!).
+    let galley = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            icon.to_owned(),
+            FontId::proportional(icon_size),
+            final_icon_color,
+        )
+    });
+    let ink = galley.mesh_bounds;
+    let glyph_center = if ink.is_positive() {
+        ink.center()
+    } else {
+        galley.rect.center()
+    };
+    let draw_pos = rect.center() - glyph_center.to_vec2();
+    ui.painter().galley(draw_pos, galley, final_icon_color);
+
+    let resp = resp.on_hover_text(tooltip);
+    enabled && resp.clicked()
+}
+
+/// Membantu menyusun tombol menjadi `cols` kolom yang rata tengah simetris di dalam kartu.
 fn render_button_grid(
     ui: &mut egui::Ui,
     cols: usize,
+    btn_w: f32,
     count: usize,
     mut draw_item: impl FnMut(&mut egui::Ui, usize),
 ) {
@@ -498,13 +600,23 @@ fn render_button_grid(
         return;
     }
 
+    let gap = 4.0_f32;
+    let row_w = cols as f32 * btn_w + (cols.saturating_sub(1)) as f32 * gap;
+    let side_pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+
     let mut idx = 0;
     while idx < count {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for _ in 0..cols {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if side_pad > 0.0 {
+                ui.add_space(side_pad);
+            }
+            for col_i in 0..cols {
                 if idx >= count {
                     break;
+                }
+                if col_i > 0 {
+                    ui.add_space(gap);
                 }
                 draw_item(ui, idx);
                 idx += 1;

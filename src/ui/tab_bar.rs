@@ -11,6 +11,7 @@ use egui_phosphor::fill as icons_fill;
 use egui_phosphor::regular as icons;
 
 use crate::core::i18n::tr;
+use crate::core::units::{DisplayUnit, current_display_unit, set_display_unit};
 use crate::ui::fonts::phosphor_fill_font_id;
 use crate::ui::panels::PanelEvent;
 use crate::ui::search_palette::{GlobalSearchBox, SearchContext};
@@ -81,11 +82,11 @@ fn quick_icon_btn(
     let resp = ui
         .add_enabled(
             enabled,
-            egui::Button::new(RichText::new(icon).size(16.0).color(color))
+            egui::Button::new(RichText::new(icon).size(20.0).color(color))
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
-                .min_size(Vec2::splat(26.0)),
+                .min_size(Vec2::splat(29.0)),
         )
         .on_hover_text(&tooltip)
         .on_disabled_hover_text(&tooltip);
@@ -105,7 +106,7 @@ pub fn show_top_toolbar(
     let p = theme::palette();
 
     ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = 2.0;
 
         // =====================================================================
         // 1. IKON AKSI CEPAT (KIRI)
@@ -127,11 +128,11 @@ pub fn show_top_toolbar(
         };
         if ui
             .add(
-                egui::Button::new(RichText::new(icons::HOUSE).size(16.0).color(home_col))
+                egui::Button::new(RichText::new(icons::HOUSE).size(20.0).color(home_col))
                     .fill(home_bg)
                     .stroke(home_stroke)
                     .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
-                    .min_size(Vec2::splat(26.0)),
+                    .min_size(Vec2::splat(29.0)),
             )
             .on_hover_text(tr("tabbar.home_tip"))
             .clicked()
@@ -267,7 +268,45 @@ pub fn show_top_toolbar(
             event = TabBarEvent::ZoomFit;
         }
 
+        // Pemisah vertikal + Dropdown Pengaturan Satuan Global (mm / cm / m)
         ui.add_space(2.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        let mut active_unit = current_display_unit();
+        let unit_tip = format!(
+            "{} ({})",
+            tr("unit.tooltip"),
+            ShortcutAction::CycleDisplayUnit.label()
+        );
+        ui.label(
+            RichText::new(tr("unit.label"))
+                .size(11.5)
+                .color(p.text_secondary),
+        )
+        .on_hover_text(&unit_tip);
+        ui.add_space(2.0);
+        let prev_unit = active_unit;
+        egui::ComboBox::from_id_salt("global_display_unit_combo")
+            .width(102.0)
+            .selected_text(
+                RichText::new(tr(active_unit.i18n_key()))
+                    .size(11.5)
+                    .color(p.text_primary),
+            )
+            .show_ui(ui, |ui| {
+                for unit in DisplayUnit::ALL {
+                    ui.selectable_value(&mut active_unit, unit, tr(unit.i18n_key()));
+                }
+            })
+            .response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(&unit_tip);
+        if active_unit != prev_unit {
+            set_display_unit(active_unit);
+        }
+
+        ui.add_space(4.0);
         ui.separator();
         ui.add_space(2.0);
 
@@ -388,7 +427,7 @@ pub fn show_top_toolbar(
             } else if is_light {
                 (Color32::from_rgb(42, 48, 62), "tabbar.fullscreen_enter")
             } else {
-                (Color32::from_rgb(232, 236, 244), "tabbar.fullscreen_enter")
+                (Color32::from_rgb(232, 232, 232), "tabbar.fullscreen_enter")
             };
             draw_vector_fullscreen_icon(ui.painter(), fs_center, quick.is_fullscreen, fs_col);
 
@@ -462,9 +501,9 @@ fn draw_raised_circle_button(
             )
         }
     } else if hovered {
-        (Color32::from_rgb(66, 73, 90), Color32::from_rgb(40, 45, 58))
+        (Color32::from_rgb(72, 72, 72), Color32::from_rgb(48, 48, 48))
     } else {
-        (Color32::from_rgb(52, 58, 72), Color32::from_rgb(30, 34, 44))
+        (Color32::from_rgb(56, 56, 56), Color32::from_rgb(36, 36, 36))
     };
 
     const SEGS: usize = 32;
@@ -510,7 +549,7 @@ fn draw_raised_circle_button(
     } else if is_light {
         Stroke::new(1.0, Color32::from_rgb(184, 192, 208))
     } else {
-        Stroke::new(1.0, Color32::from_rgb(66, 73, 90))
+        Stroke::new(1.0, Color32::from_rgb(74, 74, 74))
     };
     painter.circle_stroke(c, radius - 0.3, border_stroke);
 

@@ -887,7 +887,7 @@ fn draw_histogram_plot(
     let plot_bg = if theme::is_light_theme() {
         Color32::from_rgb(232, 236, 242)
     } else {
-        Color32::from_rgb(26, 28, 34)
+        Color32::from_rgb(24, 24, 24)
     };
     let grid_col = if theme::is_light_theme() {
         Color32::from_rgba_unmultiplied(120, 130, 148, 55)

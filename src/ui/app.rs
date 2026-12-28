@@ -35,6 +35,7 @@ use crate::core::project::{
 };
 use crate::core::recent::{RecentStore, ThemeMode};
 use crate::core::text::{TextLayerData, estimate_text_box_mm};
+use crate::core::units::{current_display_unit, set_display_unit};
 use crate::ui::about_dialog::AboutDialog;
 use crate::ui::auto_layout_dialog::{AutoLayoutDialog, AutoLayoutDialogResult};
 use crate::ui::canvas::{
@@ -49,6 +50,7 @@ use crate::ui::fonts::setup_fonts;
 use crate::ui::new_document_dialog::{
     DocumentDialogMode, NewDocumentDialog, NewDocumentDialogResult,
 };
+use crate::ui::new_guide_dialog::{NewGuideDialog, NewGuideDialogResult};
 use crate::ui::panels::{
     LayerDragState, MenuBarContext, PanelEvent, show_document_box_contents,
     show_layer_box_contents, show_menu_bar, show_status_bar,
@@ -64,10 +66,11 @@ use crate::ui::theme;
 use crate::ui::theme_transition::ThemeTransition;
 use crate::ui::tool_options_bar::show_tool_options_bar;
 use crate::ui::toolbar::{Tool, ToolbarContext, ToolbarEvent, show_toolbar_contents};
+use crate::ui::transform_panel::{TransformPanelEvent, TransformPanelState};
 use crate::ui::welcome_screen::{StudioTemplateId, WelcomeEvent, WelcomeScreen};
 use crate::ui::workspace::{
     DockSide, PanelHeaderAction, PanelId, PanelPlacement, WorkspaceLayout, clamp_floating_pos,
-    show_panel_header,
+    show_panel_header, show_right_docker_rail,
 };
 
 /// Salinan satu atau beberapa layer internal (dari `Ctrl+C` / `Ctrl+X`, bisa ditempel lintas tab).
@@ -344,10 +347,12 @@ pub struct DmStudioApp {
     save_project_rx: Receiver<Option<(u64, PathBuf)>>,
     save_project_dialog_open: bool,
     new_doc_dialog: NewDocumentDialog,
+    new_guide_dialog: NewGuideDialog,
     auto_layout_dialog: AutoLayoutDialog,
     placeholder_dialog: PlaceholderDialog,
     color_picker_dialog: ColorPickerDialog,
     color_histogram_panel: ColorHistogramPanelState,
+    transform_panel: TransformPanelState,
     about_dialog: AboutDialog,
     export_pdf_dialog: ExportPdfDialog,
     print_preview_dialog: PrintPreviewDialog,
@@ -359,6 +364,8 @@ pub struct DmStudioApp {
     recent_store: RecentStore,
     show_welcome: bool,
     workspace: WorkspaceLayout,
+    last_active_tab_id: Option<u64>,
+    was_transform_panel_visible: bool,
     app_logo_texture: Option<TextureHandle>,
     next_doc_number: usize,
     /// `(pesan, is_error)` yang ditampilkan di status bar.
@@ -374,6 +381,7 @@ impl DmStudioApp {
         let recent_store = RecentStore::load_default();
         set_language(recent_store.language);
         theme::apply_studio_theme(&cc.egui_ctx, recent_store.theme_mode);
+        set_display_unit(recent_store.display_unit);
 
         let app_logo_texture = image::load_from_memory(crate::APP_LOGO_PNG)
             .ok()
@@ -393,6 +401,10 @@ impl DmStudioApp {
         let (save_project_tx, save_project_rx) = mpsc::channel();
 
         let show_welcome = recent_store.show_welcome_on_startup && startup_paths.is_empty();
+        let workspace = recent_store
+            .workspace_layout
+            .as_ref()
+            .map_or_else(WorkspaceLayout::default, WorkspaceLayout::from_saved);
 
         let mut app = Self {
             tabs: Vec::new(),
@@ -425,10 +437,12 @@ impl DmStudioApp {
             save_project_rx,
             save_project_dialog_open: false,
             new_doc_dialog: NewDocumentDialog::default(),
+            new_guide_dialog: NewGuideDialog::default(),
             auto_layout_dialog: AutoLayoutDialog::default(),
             placeholder_dialog: PlaceholderDialog::default(),
             color_picker_dialog: ColorPickerDialog::default(),
             color_histogram_panel: ColorHistogramPanelState::default(),
+            transform_panel: TransformPanelState::default(),
             about_dialog: AboutDialog::default(),
             export_pdf_dialog: ExportPdfDialog::default(),
             print_preview_dialog: PrintPreviewDialog::default(),
@@ -439,7 +453,9 @@ impl DmStudioApp {
             is_fullscreen: false,
             recent_store,
             show_welcome,
-            workspace: WorkspaceLayout::default(),
+            workspace,
+            last_active_tab_id: None,
+            was_transform_panel_visible: false,
             app_logo_texture,
             next_doc_number: 1,
             status_message: Some((
@@ -697,42 +713,57 @@ impl DmStudioApp {
             });
 
         let mut choice: Option<&'static str> = None;
-        egui::Window::new(format!("{}  {}", icons::WARNING, tr("unsaved.title")))
+        let dialog_title = format!("{}  {}", icons::WARNING, tr("unsaved.title"));
+        egui::Window::new(&dialog_title)
             .id(egui::Id::unique("unsaved_confirm_window"))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .movable(true)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen_rect.center())
+            .constrain_to(screen_rect)
+            .frame(theme::dialog_window_frame())
             .fixed_size([420.0, 0.0])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                ui.label(format!("\"{doc_name}\" {}", tr("unsaved.body")));
-                ui.label(RichText::new(tr("unsaved.question")).small().weak());
-                ui.add_space(6.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui
-                        .add(theme::confirm_button(format!(
-                            "{}  {}",
-                            icons::FLOPPY_DISK,
-                            tr("common.save")
-                        )))
-                        .clicked()
-                    {
-                        choice = Some("save");
-                    }
-                    if ui
-                        .add_sized(
-                            Vec2::new(112.0, theme::DIALOG_BTN_HEIGHT),
-                            egui::Button::new(tr("common.dont_save")),
-                        )
-                        .clicked()
-                    {
-                        choice = Some("discard");
-                    }
-                    if ui.add(theme::cancel_button(tr("common.cancel"))).clicked() {
-                        choice = Some("cancel");
-                    }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if theme::dialog_header_bar(ui, &dialog_title, true) {
+                    choice = Some("cancel");
+                }
+                theme::dialog_body_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    ui.label(format!("\"{doc_name}\" {}", tr("unsaved.body")));
+                    ui.label(RichText::new(tr("unsaved.question")).small().weak());
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized(
+                                Vec2::new(112.0, theme::DIALOG_BTN_HEIGHT),
+                                egui::Button::new(tr("common.dont_save")),
+                            )
+                            .clicked()
+                        {
+                            choice = Some("discard");
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if ui
+                                .add(theme::confirm_button(format!(
+                                    "{}  {}",
+                                    icons::FLOPPY_DISK,
+                                    tr("common.save")
+                                )))
+                                .clicked()
+                            {
+                                choice = Some("save");
+                            }
+                            if ui.add(theme::cancel_button(tr("common.cancel"))).clicked() {
+                                choice = Some("cancel");
+                            }
+                        });
+                    });
                 });
             });
 
@@ -2172,7 +2203,25 @@ impl DmStudioApp {
             ShortcutAction::AutoLayout => self.open_auto_layout_dialog(),
             ShortcutAction::AddPlaceholder => self.open_placeholder_dialog(),
             ShortcutAction::ToggleCutMarks => self.toggle_cut_marks(),
-            ShortcutAction::DeleteLayer => self.delete_selected_layers(),
+            ShortcutAction::DeleteLayer => {
+                if let Some(guide_id) = self.active_tab_ref().and_then(|t| {
+                    if t.canvas.show_guides && !t.canvas.lock_guides {
+                        t.canvas.selected_guide
+                    } else {
+                        None
+                    }
+                }) {
+                    if let Some(tab) = self.active_tab_mut() {
+                        tab.canvas.selected_guide = None;
+                    }
+                    self.execute_command(
+                        DocumentCommand::RemoveGuide { guide_id },
+                        Some("Guideline dihapus.".to_owned()),
+                    );
+                } else {
+                    self.delete_selected_layers();
+                }
+            }
             ShortcutAction::NudgeLeft { large } => self.nudge_selected(-step_mm(large), 0.0),
             ShortcutAction::NudgeRight { large } => self.nudge_selected(step_mm(large), 0.0),
             ShortcutAction::NudgeUp { large } => self.nudge_selected(0.0, -step_mm(large)),
@@ -2282,6 +2331,60 @@ impl DmStudioApp {
             }
             ShortcutAction::ToggleFullscreen => {
                 self.toggle_fullscreen(ctx);
+            }
+            ShortcutAction::ToggleTransformations => {
+                self.workspace.toggle_rail_docker(PanelId::Transformations);
+            }
+            ShortcutAction::CycleDisplayUnit => {
+                let next = current_display_unit().next();
+                set_display_unit(next);
+                self.set_info(format!(
+                    "{} {} ({})",
+                    tr("unit.label"),
+                    tr(next.i18n_key()),
+                    next.short_label()
+                ));
+            }
+            ShortcutAction::ToggleRulers => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.canvas.show_rulers = !tab.canvas.show_rulers;
+                    let msg = if tab.canvas.show_rulers {
+                        "Penggaris ditampilkan."
+                    } else {
+                        "Penggaris disembunyikan."
+                    };
+                    self.set_info(msg);
+                }
+            }
+            ShortcutAction::ToggleGuides => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.canvas.show_guides = !tab.canvas.show_guides;
+                    let msg = if tab.canvas.show_guides {
+                        "Guideline ditampilkan."
+                    } else {
+                        "Guideline disembunyikan."
+                    };
+                    self.set_info(msg);
+                }
+            }
+            ShortcutAction::ToggleLockGuides => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.canvas.lock_guides = !tab.canvas.lock_guides;
+                    if tab.canvas.lock_guides {
+                        tab.canvas.selected_guide = None;
+                    }
+                    let msg = if tab.canvas.lock_guides {
+                        "Guideline dikunci."
+                    } else {
+                        "Kunci Guideline dibuka."
+                    };
+                    self.set_info(msg);
+                }
+            }
+            ShortcutAction::NewGuide => {
+                if let Some(doc) = self.active_tab_ref().map(|t| t.document.clone()) {
+                    self.new_guide_dialog.open_for(&doc);
+                }
             }
             ShortcutAction::ExportPdf => self.open_export_pdf_dialog(),
             ShortcutAction::Print => self.open_print_preview_dialog(),
@@ -2600,6 +2703,41 @@ impl DmStudioApp {
             PanelEvent::ToggleFullscreen => {
                 self.toggle_fullscreen(ctx);
             }
+            PanelEvent::ToggleTransformations => {
+                self.workspace
+                    .open_and_focus_docker(PanelId::Transformations);
+            }
+            PanelEvent::CycleDisplayUnit => {
+                let next = current_display_unit().next();
+                set_display_unit(next);
+                self.set_info(format!(
+                    "{} {} ({})",
+                    tr("unit.label"),
+                    tr(next.i18n_key()),
+                    next.short_label()
+                ));
+            }
+            PanelEvent::ToggleRulers => {
+                self.handle_shortcut_action(ShortcutAction::ToggleRulers, ctx);
+            }
+            PanelEvent::ToggleGuides => {
+                self.handle_shortcut_action(ShortcutAction::ToggleGuides, ctx);
+            }
+            PanelEvent::ToggleLockGuides => {
+                self.handle_shortcut_action(ShortcutAction::ToggleLockGuides, ctx);
+            }
+            PanelEvent::OpenNewGuideDialog => {
+                self.handle_shortcut_action(ShortcutAction::NewGuide, ctx);
+            }
+            PanelEvent::ClearAllGuides => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.canvas.selected_guide = None;
+                }
+                self.execute_command(
+                    DocumentCommand::ClearAllGuides,
+                    Some("Semua Guideline dihapus.".to_owned()),
+                );
+            }
             PanelEvent::OpenAboutDialog => {
                 self.about_dialog.show_dialog();
             }
@@ -2733,6 +2871,37 @@ impl DmStudioApp {
                     }
                 }
             }
+            PanelId::Transformations => {
+                let ev = if let Some(tab) = self.tabs.get(self.active_tab) {
+                    self.transform_panel
+                        .show(ui, Some(&tab.document), &tab.selected_layers)
+                } else {
+                    self.transform_panel.show(ui, None, &[])
+                };
+                if let TransformPanelEvent::Apply { operation, copies } = ev
+                    && let Some(layer_ids) = self
+                        .active_tab_ref()
+                        .map(|t| t.selected_layers.clone())
+                        .filter(|v| !v.is_empty())
+                {
+                    self.cancel_all_editing_modes();
+                    let msg = if copies > 0 {
+                        Some(format!(
+                            "Transformations diterapkan (+{copies} salinan baru)."
+                        ))
+                    } else {
+                        Some("Transformations diterapkan.".to_owned())
+                    };
+                    self.execute_command(
+                        DocumentCommand::ApplyTransformations {
+                            layer_ids,
+                            operation,
+                            copies,
+                        },
+                        msg,
+                    );
+                }
+            }
             PanelId::DocumentBox => {
                 let ev = if let Some(tab) = self.tabs.get(self.active_tab) {
                     show_document_box_contents(ui, Some(&tab.document))
@@ -2780,7 +2949,11 @@ impl DmStudioApp {
         workspace_rect: egui::Rect,
         ctx: &egui::Context,
     ) {
-        let docked_list = self.workspace.docked_panels(side);
+        let docked_list = if side == DockSide::Right {
+            self.workspace.expanded_docked_panels(side)
+        } else {
+            self.workspace.docked_panels(side)
+        };
         let toolbox_only = self.workspace.is_toolbox_only_side(side);
         let total_panels = docked_list.len();
         let column_bottom = ui.max_rect().max.y;
@@ -2825,6 +2998,9 @@ impl DmStudioApp {
                         } else {
                             match panel_id {
                                 PanelId::ColorHistogram => (remaining_h - 14.0).clamp(150.0, 178.0),
+                                PanelId::Transformations => {
+                                    (remaining_h - 14.0).clamp(240.0, 295.0)
+                                }
                                 PanelId::DocumentBox => (remaining_h - 14.0).clamp(80.0, 145.0),
                                 PanelId::Toolbox => (remaining_h - 14.0).clamp(60.0, 135.0),
                                 PanelId::LayerBox => ((remaining_h - 14.0) * 0.55).max(150.0),
@@ -2854,14 +3030,20 @@ impl DmStudioApp {
     }
 
     /// Merender semua kotak panel yang sedang dilepas (Undocked / Floating) dengan pegangan geser & resize.
+    /// Saat berada di Welcome Screen / kanvas kosong (`!canvas_active`), hanya kotak `Toolbox` yang ditampilkan
+    /// agar seluruh panel kanan tetap tersembunyi bersih sampai kanvas dibuka.
     fn render_floating_panels(
         &mut self,
         ctx: &egui::Context,
         temp_pan_active: bool,
         workspace_rect: egui::Rect,
+        canvas_active: bool,
     ) {
         let floating_list = self.workspace.floating_panels();
         for panel_id in floating_list {
+            if !canvas_active && panel_id != PanelId::Toolbox {
+                continue;
+            }
             let (mut pos, mut size, collapsed) = {
                 let st = self.workspace.state(panel_id);
                 match st.placement {
@@ -3048,6 +3230,13 @@ impl eframe::App for DmStudioApp {
         }
         self.update_window_title(&ctx);
 
+        // Reset nilai panel Transformations ke 0 otomatis setiap kali pengguna berpindah tab dokumen
+        let current_tab_id = self.active_tab_ref().map(|t| t.id);
+        if current_tab_id != self.last_active_tab_id {
+            self.last_active_tab_id = current_tab_id;
+            self.transform_panel.reset_values();
+        }
+
         // Cegat penutupan jendela (tombol X) jika masih ada tab yang belum disimpan
         if ctx.input(|i| i.viewport().close_requested()) {
             let has_dirty = self.tabs.iter().any(|t| t.commands.is_dirty());
@@ -3060,6 +3249,7 @@ impl eframe::App for DmStudioApp {
         }
 
         let modal_open = self.new_doc_dialog.open
+            || self.new_guide_dialog.open
             || self.auto_layout_dialog.open
             || self.placeholder_dialog.open
             || self.color_picker_dialog.open
@@ -3294,40 +3484,68 @@ impl eframe::App for DmStudioApp {
             });
         }
 
-        // 6) Sisi Dock Kanan (Obsidian shell dengan kartu membulat seperti referensi)
-        let right_panels = self.workspace.docked_panels(DockSide::Right);
-        if !right_panels.is_empty() {
-            let toolbox_only = self.workspace.is_toolbox_only_side(DockSide::Right);
-            let mut right_panel = egui::Panel::right("dock_right_panel").frame(
-                egui::Frame::side_top_panel(ui.style())
-                    .fill(theme::bg_canvas())
-                    .inner_margin(egui::Margin {
-                        left: 4,
-                        right: 8,
-                        top: 4,
-                        bottom: 6,
-                    }),
-            );
-            if toolbox_only {
-                right_panel = right_panel
-                    .resizable(false)
-                    .exact_size(self.workspace.toolbox_dock_width());
-            } else {
-                right_panel = right_panel
-                    .resizable(true)
-                    .default_size(285.0)
-                    .min_size(220.0)
-                    .max_size(400.0);
-            }
-            right_panel.show(ui, |ui| {
-                self.render_docked_column(
-                    ui,
-                    DockSide::Right,
-                    temp_pan_active,
-                    workspace_rect,
-                    &ctx,
+        // 6) Sisi Kanan (Pro Docker Rail + Panel Kanan):
+        // Otomatis tersembunyi saat awal buka / di Welcome Screen / belum ada kanvas,
+        // dan langsung muncul kembali sesuai tata letak tersimpan pengguna saat kanvas aktif!
+        let canvas_active = !self.show_welcome && !self.tabs.is_empty();
+        // Aturan baku: setiap kali panel Transformations ditutup (×), dilipat (»), pindah ke docker lain
+        // di rail kanan (misal klik Color), atau keluar ke Welcome Screen -> langsung reset nilai ke 0 & Center!
+        let tr_state = self.workspace.state(PanelId::Transformations);
+        let transform_panel_visible = canvas_active && tr_state.visible && !tr_state.collapsed;
+        if self.was_transform_panel_visible && !transform_panel_visible {
+            self.transform_panel.reset_values();
+        }
+        self.was_transform_panel_visible = transform_panel_visible;
+        if canvas_active {
+            // 6a) Rail Docker Vertikal tipis (28 px) di tepi paling kanan
+            egui::Panel::right("right_docker_rail")
+                .resizable(false)
+                .exact_size(28.0)
+                .frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .fill(theme::bg_chrome())
+                        .stroke(Stroke::new(1.0, theme::border_subtle()))
+                        .inner_margin(egui::Margin::symmetric(1, 2)),
+                )
+                .show(ui, |ui| {
+                    show_right_docker_rail(ui, &mut self.workspace);
+                });
+
+            // 6b) Sisi Dock Kanan (hanya tampil jika ada minimal 1 docker kanan yang dibentangkan)
+            let right_panels = self.workspace.expanded_docked_panels(DockSide::Right);
+            if !right_panels.is_empty() {
+                let toolbox_only = right_panels.len() == 1 && right_panels[0] == PanelId::Toolbox;
+                let mut right_panel = egui::Panel::right("dock_right_panel").frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .fill(theme::bg_canvas())
+                        .inner_margin(egui::Margin {
+                            left: 4,
+                            right: 6,
+                            top: 4,
+                            bottom: 6,
+                        }),
                 );
-            });
+                if toolbox_only {
+                    right_panel = right_panel
+                        .resizable(false)
+                        .exact_size(self.workspace.toolbox_dock_width());
+                } else {
+                    right_panel = right_panel
+                        .resizable(true)
+                        .default_size(285.0)
+                        .min_size(220.0)
+                        .max_size(400.0);
+                }
+                right_panel.show(ui, |ui| {
+                    self.render_docked_column(
+                        ui,
+                        DockSide::Right,
+                        temp_pan_active,
+                        workspace_rect,
+                        &ctx,
+                    );
+                });
+            }
         }
 
         // 7) Area Kanvas Tengah: Strip Tab Dokumen (gaya Photoshop di atas kanvas) + Welcome/Kanvas
@@ -3388,8 +3606,26 @@ impl eframe::App for DmStudioApp {
         self.handle_tab_bar_event(strip_tab_event, &ctx);
 
         // 7b) Kotak Panel Melayang (Undocked) & Sorotan Zona Dock saat menyeret titik ⋮⋮
-        self.render_floating_panels(&ctx, temp_pan_active, workspace_rect);
+        self.render_floating_panels(&ctx, temp_pan_active, workspace_rect, canvas_active);
         self.workspace.handle_drag_overlay(&ctx, workspace_rect);
+
+        // Simpan otomatis tata letak workspace & satuan global ke disk hanya saat berubah
+        let active_unit = current_display_unit();
+        let mut prefs_dirty = false;
+        if self.recent_store.display_unit != active_unit {
+            self.recent_store.display_unit = active_unit;
+            prefs_dirty = true;
+        }
+        if self.workspace.dragging.is_none() {
+            let snapshot = self.workspace.to_saved();
+            if self.recent_store.workspace_layout.as_ref() != Some(&snapshot) {
+                self.recent_store.workspace_layout = Some(snapshot);
+                prefs_dirty = true;
+            }
+        }
+        if prefs_dirty {
+            self.recent_store.save_default();
+        }
 
         match welcome_event {
             WelcomeEvent::None => {}
@@ -3429,10 +3665,11 @@ impl eframe::App for DmStudioApp {
                 self.set_info("Tata letak ruang kerja dikembalikan ke standar.");
             }
             WelcomeEvent::FocusCanvasWorkspace => {
-                self.workspace.state_mut(PanelId::ColorHistogram).visible = false;
-                self.workspace.state_mut(PanelId::DocumentBox).visible = false;
-                self.workspace.state_mut(PanelId::LayerBox).visible = false;
-                self.set_info("Mode Fokus Kanvas aktif (panel kanan disembunyikan).");
+                self.workspace.state_mut(PanelId::ColorHistogram).collapsed = true;
+                self.workspace.state_mut(PanelId::Transformations).collapsed = true;
+                self.workspace.state_mut(PanelId::DocumentBox).collapsed = true;
+                self.workspace.state_mut(PanelId::LayerBox).collapsed = true;
+                self.set_info("Mode Fokus Kanvas aktif (panel kanan dilipat ke rail).");
             }
             WelcomeEvent::CloseWelcomeScreen => {
                 self.show_welcome = false;
@@ -3558,6 +3795,44 @@ impl eframe::App for DmStudioApp {
             },
             CanvasEvent::NotifyLockedLayer => {
                 self.set_error("Layer terkunci. Buka kunci di panel Layer untuk memindahkannya.");
+            }
+            CanvasEvent::AddGuide {
+                orientation,
+                position_mm,
+            } => {
+                self.execute_command(
+                    DocumentCommand::AddGuide {
+                        orientation,
+                        position_mm,
+                    },
+                    None,
+                );
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.canvas.selected_guide = tab.document.guides.last().map(|g| g.id);
+                }
+            }
+            CanvasEvent::MoveGuide {
+                guide_id,
+                position_mm,
+            } => {
+                self.execute_command(
+                    DocumentCommand::MoveGuide {
+                        guide_id,
+                        position_mm,
+                    },
+                    None,
+                );
+            }
+            CanvasEvent::RemoveGuide { guide_id } => {
+                if let Some(tab) = self.active_tab_mut()
+                    && tab.canvas.selected_guide == Some(guide_id)
+                {
+                    tab.canvas.selected_guide = None;
+                }
+                self.execute_command(
+                    DocumentCommand::RemoveGuide { guide_id },
+                    Some("Guideline dihapus.".to_owned()),
+                );
             }
         }
 
@@ -3818,6 +4093,34 @@ impl eframe::App for DmStudioApp {
 
         // 13) Dialog Tentang DM Studio (v5.0.1)
         self.about_dialog.show(&ctx, self.app_logo_texture.as_ref());
+
+        // 13b) Dialog Guideline Baru (ketik posisi manual ala Photoshop)
+        if let Some(doc_ref) = self.active_tab_ref().map(|t| t.document.clone()) {
+            match self.new_guide_dialog.show(&ctx, &doc_ref) {
+                NewGuideDialogResult::None | NewGuideDialogResult::Cancelled => {}
+                NewGuideDialogResult::Confirmed {
+                    orientation,
+                    position_mm,
+                } => {
+                    if let Some(tab) = self.active_tab_mut() {
+                        tab.canvas.show_guides = true;
+                    }
+                    self.execute_command(
+                        DocumentCommand::AddGuide {
+                            orientation,
+                            position_mm,
+                        },
+                        Some(format!(
+                            "Guideline ditambahkan di {}.",
+                            current_display_unit().format_value(position_mm)
+                        )),
+                    );
+                    if let Some(tab) = self.active_tab_mut() {
+                        tab.canvas.selected_guide = tab.document.guides.last().map(|g| g.id);
+                    }
+                }
+            }
+        }
 
         // 14) Dialog Konfirmasi Perubahan Belum Disimpan (per tab / saat keluar)
         self.show_unsaved_changes_dialog(&ctx);

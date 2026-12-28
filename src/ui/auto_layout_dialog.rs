@@ -14,6 +14,7 @@ use crate::core::layout::{
     compute_grid_repeat_positions, compute_shelf_layout, max_continue_grid_capacity,
     max_grid_capacity,
 };
+use crate::core::units::current_display_unit;
 use crate::ui::shortcuts::{ShortcutAction, detect_modal_action};
 use crate::ui::theme;
 
@@ -149,15 +150,26 @@ impl AutoLayoutDialog {
         });
 
         let mut window_open = true;
-        egui::Window::new(format!("{}  {}", icons::GRID_FOUR, tr("al.window_title")))
+        let dialog_title = format!("{}  {}", icons::GRID_FOUR, tr("al.window_title"));
+        egui::Window::new(&dialog_title)
             .id(egui::Id::unique("auto_layout_dialog_window"))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .movable(true)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen_rect.center())
+            .constrain_to(screen_rect)
+            .frame(theme::dialog_window_frame())
             .fixed_size([475.0, 0.0])
             .order(egui::Order::Foreground)
-            .open(&mut window_open)
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if theme::dialog_header_bar(ui, &dialog_title, true) {
+                    window_open = false;
+                }
+                theme::dialog_body_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 8.0;
 
                 // Pilih mode (3 tab mode)
@@ -202,13 +214,20 @@ impl AutoLayoutDialog {
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
                         ui.label(tr("al.gap"));
-                        ui.add(
-                            egui::DragValue::new(&mut self.gap_mm)
-                                .speed(0.5)
-                                .range(0.0..=50.0)
-                                .fixed_decimals(1)
-                                .suffix(" mm"),
-                        );
+                        let unit = current_display_unit();
+                        let mut gap_disp = unit.from_mm(self.gap_mm);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut gap_disp)
+                                    .speed(unit.drag_speed())
+                                    .range(0.0..=unit.from_mm(50.0))
+                                    .fixed_decimals(unit.decimals())
+                                    .suffix(unit.suffix()),
+                            )
+                            .changed()
+                        {
+                            self.gap_mm = unit.to_mm(gap_disp).clamp(0.0, 50.0);
+                        }
                         ui.end_row();
 
                         match self.mode {
@@ -462,6 +481,7 @@ impl AutoLayoutDialog {
                     {
                         cancel_requested = true;
                     }
+                });
                 });
             });
 

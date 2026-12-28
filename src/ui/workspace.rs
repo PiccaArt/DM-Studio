@@ -10,21 +10,34 @@ use eframe::egui::{
 use egui_phosphor::regular as icons;
 
 use crate::core::i18n::tr;
+use crate::core::recent::{
+    SavedDockSide, SavedPanelPlacement, SavedPanelState, SavedWorkspaceLayout,
+};
 use crate::ui::theme;
 
-/// Identitas kotak panel modular yang dapat di-dock, di-undock, atau disembunyikan.
+/// Identitas kotak panel modular yang dapat di-dock, di-undock, dilipat ke rail, atau ditutup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelId {
     Toolbox,
     ColorHistogram,
+    Transformations,
     DocumentBox,
     LayerBox,
 }
 
 impl PanelId {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Toolbox,
         Self::ColorHistogram,
+        Self::Transformations,
+        Self::DocumentBox,
+        Self::LayerBox,
+    ];
+
+    /// Daftar panel yang muncul di tombol `•••` pada Rail Docker Kanan.
+    pub const RAIL_MANAGED: [Self; 4] = [
+        Self::ColorHistogram,
+        Self::Transformations,
         Self::DocumentBox,
         Self::LayerBox,
     ];
@@ -34,8 +47,33 @@ impl PanelId {
         match self {
             Self::Toolbox => 0,
             Self::ColorHistogram => 1,
-            Self::DocumentBox => 2,
-            Self::LayerBox => 3,
+            Self::Transformations => 2,
+            Self::DocumentBox => 3,
+            Self::LayerBox => 4,
+        }
+    }
+
+    /// Kunci nama stabil untuk menyimpan tata letak panel di file preferensi JSON.
+    #[must_use]
+    pub const fn storage_key(self) -> &'static str {
+        match self {
+            Self::Toolbox => "toolbox",
+            Self::ColorHistogram => "color_histogram",
+            Self::Transformations => "transformations",
+            Self::DocumentBox => "document_box",
+            Self::LayerBox => "layer_box",
+        }
+    }
+
+    #[must_use]
+    pub fn from_storage_key(key: &str) -> Option<Self> {
+        match key {
+            "toolbox" => Some(Self::Toolbox),
+            "color_histogram" => Some(Self::ColorHistogram),
+            "transformations" => Some(Self::Transformations),
+            "document_box" => Some(Self::DocumentBox),
+            "layer_box" => Some(Self::LayerBox),
+            _ => None,
         }
     }
 
@@ -51,8 +89,21 @@ impl PanelId {
         match self {
             Self::Toolbox => tr("panel.toolbox"),
             Self::ColorHistogram => tr("panel.color_histogram"),
+            Self::Transformations => tr("panel.transformations"),
             Self::DocumentBox => tr("panel.document"),
             Self::LayerBox => tr("panel.layers"),
+        }
+    }
+
+    /// Label singkat untuk tab vertikal di Rail Docker Kanan.
+    #[must_use]
+    pub fn rail_label(self) -> String {
+        match self {
+            Self::Toolbox => tr("panel.rail.tools"),
+            Self::ColorHistogram => tr("panel.rail.color"),
+            Self::Transformations => tr("panel.rail.transform"),
+            Self::DocumentBox => tr("panel.rail.document"),
+            Self::LayerBox => tr("panel.rail.layers"),
         }
     }
 
@@ -61,6 +112,7 @@ impl PanelId {
         match self {
             Self::Toolbox => icons::WRENCH,
             Self::ColorHistogram => icons::PALETTE,
+            Self::Transformations => icons::ARROWS_OUT,
             Self::DocumentBox => icons::SLIDERS_HORIZONTAL,
             Self::LayerBox => icons::STACK,
         }
@@ -71,6 +123,7 @@ impl PanelId {
         match self {
             Self::Toolbox => Vec2::new(114.0, 420.0),
             Self::ColorHistogram => Vec2::new(290.0, 240.0),
+            Self::Transformations => Vec2::new(286.0, 320.0),
             Self::DocumentBox => Vec2::new(280.0, 230.0),
             Self::LayerBox => Vec2::new(280.0, 390.0),
         }
@@ -81,6 +134,7 @@ impl PanelId {
         match self {
             Self::Toolbox => Vec2::new(56.0, 180.0),
             Self::ColorHistogram => Vec2::new(235.0, 200.0),
+            Self::Transformations => Vec2::new(235.0, 260.0),
             Self::DocumentBox => Vec2::new(230.0, 160.0),
             Self::LayerBox => Vec2::new(235.0, 210.0),
         }
@@ -136,10 +190,10 @@ pub enum PanelHeaderAction {
     Close,
 }
 
-/// Pengelola tata letak seluruh kotak panel modular di DM Studio.
+/// Pengelola tata letak seluruh kotak panel modular di DM Studio (dengan Pro Docker Rail).
 #[derive(Debug, Clone)]
 pub struct WorkspaceLayout {
-    pub panels: [PanelState; 4],
+    pub panels: [PanelState; 5],
     /// Mode tampilan Kotak Alat (bawaan: 2 kolom rapi seperti referensi `TOOLS`, bisa ubah ke 1 kolom).
     pub toolbar_two_columns: bool,
     pub dragging: Option<DraggingPanel>,
@@ -161,7 +215,37 @@ impl Default for WorkspaceLayout {
                     },
                     last_dock_side: DockSide::Left,
                 },
-                // 1: ColorHistogram -> Dock Kanan (Atas, bawaan studio profesional)
+                // 1: ColorHistogram -> Tidak dibuka bawaan (bisa dibuka kapan saja lewat tombol ••• di rail)
+                PanelState {
+                    visible: false,
+                    collapsed: true,
+                    placement: PanelPlacement::Docked {
+                        side: DockSide::Right,
+                        order: 1,
+                    },
+                    last_dock_side: DockSide::Right,
+                },
+                // 2: Transformations -> Siap di Rail Vertikal (terlipat bawaan, 1 klik atau Alt+F7 langsung buka penuh)
+                PanelState {
+                    visible: true,
+                    collapsed: true,
+                    placement: PanelPlacement::Docked {
+                        side: DockSide::Right,
+                        order: 2,
+                    },
+                    last_dock_side: DockSide::Right,
+                },
+                // 3: DocumentBox -> Opsional (ditutup bawaan, bisa ditambah 1 klik dari tombol ••• di rail)
+                PanelState {
+                    visible: false,
+                    collapsed: true,
+                    placement: PanelPlacement::Docked {
+                        side: DockSide::Right,
+                        order: 3,
+                    },
+                    last_dock_side: DockSide::Right,
+                },
+                // 4: LayerBox -> SATU-SATUNYA panel kanan yang terbuka penuh bawaan saat awal load kanvas
                 PanelState {
                     visible: true,
                     collapsed: false,
@@ -171,32 +255,13 @@ impl Default for WorkspaceLayout {
                     },
                     last_dock_side: DockSide::Right,
                 },
-                // 2: DocumentBox -> Opsional (tersembunyi bawaan, bisa diaktifkan lewat menu Jendela)
-                PanelState {
-                    visible: false,
-                    collapsed: false,
-                    placement: PanelPlacement::Docked {
-                        side: DockSide::Right,
-                        order: 1,
-                    },
-                    last_dock_side: DockSide::Right,
-                },
-                // 3: LayerBox -> Dock Kanan (Bawah)
-                PanelState {
-                    visible: true,
-                    collapsed: false,
-                    placement: PanelPlacement::Docked {
-                        side: DockSide::Right,
-                        order: 2,
-                    },
-                    last_dock_side: DockSide::Right,
-                },
             ],
-            toolbar_two_columns: true,
+            toolbar_two_columns: false,
             dragging: None,
             floating_z_order: vec![
                 PanelId::Toolbox,
                 PanelId::ColorHistogram,
+                PanelId::Transformations,
                 PanelId::DocumentBox,
                 PanelId::LayerBox,
             ],
@@ -208,6 +273,88 @@ impl WorkspaceLayout {
     /// Mengembalikan seluruh panel ke tata letak bawaan.
     pub fn reset_default(&mut self) {
         *self = Self::default();
+    }
+
+    /// Mengonversi tata letak workspace saat ini menjadi struktur JSON yang bisa disimpan permanen.
+    #[must_use]
+    pub fn to_saved(&self) -> SavedWorkspaceLayout {
+        let to_side = |s: DockSide| match s {
+            DockSide::Left => SavedDockSide::Left,
+            DockSide::Right => SavedDockSide::Right,
+        };
+        let panels = PanelId::ALL
+            .into_iter()
+            .map(|pid| {
+                let st = self.state(pid);
+                let placement = match st.placement {
+                    PanelPlacement::Docked { side, order } => SavedPanelPlacement::Docked {
+                        side: to_side(side),
+                        order,
+                    },
+                    PanelPlacement::Floating { pos, size } => SavedPanelPlacement::Floating {
+                        x: pos.x.round() as i32,
+                        y: pos.y.round() as i32,
+                        w: size.x.round() as i32,
+                        h: size.y.round() as i32,
+                    },
+                };
+                SavedPanelState {
+                    id: pid.storage_key().to_owned(),
+                    visible: st.visible,
+                    collapsed: st.collapsed,
+                    placement,
+                    last_dock_side: to_side(st.last_dock_side),
+                }
+            })
+            .collect();
+        SavedWorkspaceLayout {
+            toolbar_two_columns: self.toolbar_two_columns,
+            panels,
+        }
+    }
+
+    /// Memulihkan tata letak workspace dari file preferensi JSON (panel baru yang belum tercatat tetap memakai bawaan).
+    #[must_use]
+    pub fn from_saved(saved: &SavedWorkspaceLayout) -> Self {
+        let from_side = |s: SavedDockSide| match s {
+            SavedDockSide::Left => DockSide::Left,
+            SavedDockSide::Right => DockSide::Right,
+        };
+        let mut layout = Self {
+            toolbar_two_columns: saved.toolbar_two_columns,
+            ..Self::default()
+        };
+        for entry in &saved.panels {
+            if let Some(pid) = PanelId::from_storage_key(&entry.id) {
+                let min_sz = pid.min_floating_size();
+                let placement = match entry.placement {
+                    SavedPanelPlacement::Docked { side, order } => PanelPlacement::Docked {
+                        side: from_side(side),
+                        order,
+                    },
+                    SavedPanelPlacement::Floating { x, y, w, h } => PanelPlacement::Floating {
+                        pos: Pos2::new(x as f32, y as f32),
+                        size: Vec2::new((w as f32).max(min_sz.x), (h as f32).max(min_sz.y)),
+                    },
+                };
+                let st = layout.state_mut(pid);
+                st.visible = entry.visible;
+                st.collapsed = entry.collapsed;
+                st.placement = placement;
+                st.last_dock_side = from_side(entry.last_dock_side);
+            }
+        }
+        // Pastikan di sisi kanan hanya maksimal 1 panel docker yang dibentangkan (mode tab tunggal penuh)
+        let expanded_right = layout.expanded_docked_panels(DockSide::Right);
+        if expanded_right.len() > 1 {
+            let keep = if expanded_right.contains(&PanelId::LayerBox) {
+                PanelId::LayerBox
+            } else {
+                expanded_right[0]
+            };
+            layout.expand_right_docker(keep);
+        }
+        layout
     }
 
     #[must_use]
@@ -276,6 +423,83 @@ impl WorkspaceLayout {
             st.last_dock_side = side;
             st.visible = true;
         }
+        // Jika panel kanan-atas baru di-dock, bentangkan panel ini & lipat docker kanan-atas lain
+        if side == DockSide::Right {
+            self.expand_right_docker(id);
+        } else {
+            self.state_mut(id).collapsed = false;
+        }
+    }
+
+    /// Membuka & membentangkan docker tertentu (dari tombol `•••`, menu Window, atau pintasan `Alt+F7`).
+    pub fn open_and_focus_docker(&mut self, id: PanelId) {
+        let placement = self.state(id).placement;
+        match placement {
+            PanelPlacement::Floating { .. } => {
+                let st = self.state_mut(id);
+                st.visible = true;
+                st.collapsed = false;
+                self.bring_floating_to_front(id);
+            }
+            PanelPlacement::Docked { side, .. } => {
+                self.state_mut(id).visible = true;
+                if side == DockSide::Right {
+                    self.expand_right_docker(id);
+                } else {
+                    self.state_mut(id).collapsed = false;
+                }
+            }
+        }
+    }
+
+    /// Toggle buka/lipat docker dari tab Rail Vertikal Kanan atau pintasan keyboard.
+    pub fn toggle_rail_docker(&mut self, id: PanelId) {
+        let st = self.state(id);
+        if !st.visible {
+            self.open_and_focus_docker(id);
+            return;
+        }
+        if matches!(st.placement, PanelPlacement::Floating { .. }) {
+            self.bring_floating_to_front(id);
+            self.state_mut(id).collapsed = false;
+            return;
+        }
+        if st.collapsed {
+            self.expand_right_docker(id);
+        } else {
+            self.state_mut(id).collapsed = true;
+        }
+    }
+
+    /// Membentangkan SATU docker tunggal secara penuh di sisi kanan dan melipat seluruh docker kanan lainnya
+    /// ke tab Rail Vertikal (bergantian 1 bidang penuh layaknya tab docker profesional).
+    pub fn expand_right_docker(&mut self, id: PanelId) {
+        for pid in PanelId::ALL {
+            if pid != id {
+                let st = self.state_mut(pid);
+                if matches!(
+                    st.placement,
+                    PanelPlacement::Docked {
+                        side: DockSide::Right,
+                        ..
+                    }
+                ) {
+                    st.collapsed = true;
+                }
+            }
+        }
+        let st = self.state_mut(id);
+        st.visible = true;
+        st.collapsed = false;
+    }
+
+    /// Daftar panel di sisi `side` yang benar-benar dibentangkan (`visible && !collapsed`).
+    #[must_use]
+    pub fn expanded_docked_panels(&self, side: DockSide) -> Vec<PanelId> {
+        self.docked_panels(side)
+            .into_iter()
+            .filter(|&id| !self.state(id).collapsed)
+            .collect()
     }
 
     /// Melepas panel menjadi jendela melayang (Undock) di posisi `pos`.
@@ -300,7 +524,8 @@ impl WorkspaceLayout {
                 let offset = match id {
                     PanelId::Toolbox => Vec2::new(-180.0, -40.0),
                     PanelId::ColorHistogram => Vec2::new(60.0, -110.0),
-                    PanelId::DocumentBox => Vec2::new(60.0, -60.0),
+                    PanelId::Transformations => Vec2::new(40.0, -70.0),
+                    PanelId::DocumentBox => Vec2::new(60.0, -40.0),
                     PanelId::LayerBox => Vec2::new(100.0, 20.0),
                 };
                 let pos = clamp_floating_pos(center + offset, size, screen_rect);
@@ -311,7 +536,8 @@ impl WorkspaceLayout {
                 let target_side = self.state(id).last_dock_side;
                 let insert_at = match id {
                     PanelId::ColorHistogram => 0,
-                    PanelId::DocumentBox => 1,
+                    PanelId::Transformations => 1,
+                    PanelId::DocumentBox => 2,
                     _ => 99,
                 };
                 self.dock_panel(id, target_side, insert_at);
@@ -619,12 +845,13 @@ pub fn show_panel_header(
                             .add(
                                 egui::Button::new(
                                     RichText::new(icons::CARET_DOUBLE_RIGHT)
-                                        .size(11.0)
+                                        .size(13.0)
                                         .color(theme::text_secondary()),
                                 )
                                 .frame(false)
-                                .min_size(Vec2::splat(16.0)),
+                                .min_size(Vec2::splat(17.0)),
                             )
+                            .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text("Ubah Kotak Alat ke 2 kolom")
                             .clicked()
                         {
@@ -634,12 +861,13 @@ pub fn show_panel_header(
                             .add(
                                 egui::Button::new(
                                     RichText::new(icons::ARROW_SQUARE_OUT)
-                                        .size(11.0)
+                                        .size(13.0)
                                         .color(theme::text_secondary()),
                                 )
                                 .frame(false)
-                                .min_size(Vec2::splat(16.0)),
+                                .min_size(Vec2::splat(17.0)),
                             )
+                            .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text("Lepas Kotak Alat jadi melayang (Undock)")
                             .clicked()
                         {
@@ -666,7 +894,7 @@ pub fn show_panel_header(
                     .add(
                         egui::Label::new(
                             RichText::new(title_text)
-                                .size(10.5)
+                                .size(11.0)
                                 .strong()
                                 .color(theme::text_secondary()),
                         )
@@ -683,23 +911,69 @@ pub fn show_panel_header(
                     layout.begin_drag(panel_id, ptr, panel_origin);
                 }
 
-                // Kontrol kecil di kanan header
+                // Kontrol di kanan header: [× Tutup] [» Lipat ke Rail] [↗ Undock/Dock]
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
 
-                    if is_floating
+                    // Tombol Tutup (×) tersedia di semua panel (baik Docked maupun Floating) kecuali Toolbox kompak
+                    if !compact_toolbox
                         && ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("×").size(13.0).color(theme::text_secondary()),
+                                    RichText::new(icons::X)
+                                        .size(14.0)
+                                        .color(theme::text_secondary()),
                                 )
                                 .frame(false)
-                                .min_size(Vec2::splat(16.0)),
+                                .min_size(Vec2::splat(21.0)),
                             )
-                            .on_hover_text("Sembunyikan panel ini (buka lagi lewat menu Tampilan)")
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(tr("panel.header.close_tip"))
                             .clicked()
                     {
                         action = PanelHeaderAction::Close;
+                    }
+
+                    // Tombol Lipat ke Rail (» untuk Dock Kanan, « untuk Dock Kiri, ▲/▼ untuk Floating)
+                    if !compact_toolbox {
+                        let is_docked_right = !is_floating
+                            && matches!(
+                                layout.state(panel_id).placement,
+                                PanelPlacement::Docked {
+                                    side: DockSide::Right,
+                                    ..
+                                }
+                            );
+                        let collapse_icon = if is_docked_right {
+                            icons::CARET_DOUBLE_RIGHT
+                        } else if collapsed {
+                            icons::CARET_DOWN
+                        } else {
+                            icons::CARET_UP
+                        };
+                        let collapse_tip = if is_docked_right {
+                            tr("panel.header.collapse_rail_tip")
+                        } else if collapsed {
+                            tr("panel.header.expand_tip")
+                        } else {
+                            tr("panel.header.collapse_tip")
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(collapse_icon)
+                                        .size(14.0)
+                                        .color(theme::text_secondary()),
+                                )
+                                .frame(false)
+                                .min_size(Vec2::splat(21.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(collapse_tip)
+                            .clicked()
+                        {
+                            action = PanelHeaderAction::ToggleCollapse;
+                        }
                     }
 
                     let dock_icon = if is_floating {
@@ -708,20 +982,21 @@ pub fn show_panel_header(
                         icons::ARROW_SQUARE_OUT
                     };
                     let dock_tip = if is_floating {
-                        "Tempelkan kembali ke sisi Dock"
+                        tr("panel.header.dock_tip")
                     } else {
-                        "Lepas menjadi kotak melayang (Undock)"
+                        tr("panel.header.undock_tip")
                     };
                     if ui
                         .add(
                             egui::Button::new(
                                 RichText::new(dock_icon)
-                                    .size(12.0)
+                                    .size(14.0)
                                     .color(theme::text_secondary()),
                             )
                             .frame(false)
-                            .min_size(Vec2::splat(16.0)),
+                            .min_size(Vec2::splat(21.0)),
                         )
+                        .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text(dock_tip)
                         .clicked()
                     {
@@ -738,12 +1013,13 @@ pub fn show_panel_header(
                             .add(
                                 egui::Button::new(
                                     RichText::new(col_icon)
-                                        .size(11.0)
+                                        .size(14.0)
                                         .color(theme::text_secondary()),
                                 )
                                 .frame(false)
-                                .min_size(Vec2::splat(16.0)),
+                                .min_size(Vec2::splat(21.0)),
                             )
+                            .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(if layout.toolbar_two_columns {
                                 "Ubah Kotak Alat ke 1 kolom"
                             } else {
@@ -754,36 +1030,203 @@ pub fn show_panel_header(
                             layout.toolbar_two_columns = !layout.toolbar_two_columns;
                         }
                     }
-
-                    if !compact_toolbox {
-                        let collapse_icon = if collapsed {
-                            icons::CARET_DOWN
-                        } else {
-                            icons::CARET_UP
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(collapse_icon)
-                                        .size(11.0)
-                                        .color(theme::text_secondary()),
-                                )
-                                .frame(false)
-                                .min_size(Vec2::splat(16.0)),
-                            )
-                            .on_hover_text(if collapsed {
-                                "Bentangkan kotak"
-                            } else {
-                                "Lipat kotak"
-                            })
-                            .clicked()
-                        {
-                            action = PanelHeaderAction::ToggleCollapse;
-                        }
-                    }
                 });
             });
         });
 
     action
+}
+
+/// Merender **Rail Docker Vertikal** tipis (`28 px`) di tepi paling kanan jendela (gaya studio profesional).
+/// Menampilkan tab vertikal (ikon + label miring 90°) untuk tiap panel yang terpasang di kanan,
+/// plus tombol **`•••`** untuk membuka/menutup panel docker apa saja dengan 1 klik.
+pub fn show_right_docker_rail(ui: &mut egui::Ui, layout: &mut WorkspaceLayout) {
+    let rail_panels = layout.docked_panels(DockSide::Right);
+    let rail_w = ui.available_width();
+    let total_h = ui.available_height();
+    let dots_footer_h = 34.0;
+    let tabs_scroll_h = (total_h - dots_footer_h).max(40.0);
+
+    ui.spacing_mut().item_spacing.y = 0.0;
+
+    // Area daftar tab vertikal yang dapat di-scroll dengan roda mouse sebanyak apa pun panel dockernya
+    ui.allocate_ui_with_layout(
+        Vec2::new(rail_w, tabs_scroll_h),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("right_docker_rail_tabs_scroll")
+                .max_height(tabs_scroll_h)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.add_space(4.0);
+
+                        for pid in rail_panels {
+                            let is_expanded = !layout.state(pid).collapsed;
+                            let label = pid.rail_label();
+                            let font_id = FontId::proportional(10.5);
+
+                            let text_w = ui.fonts_mut(|f| {
+                                f.layout_no_wrap(label.clone(), font_id.clone(), Color32::WHITE)
+                                    .size()
+                                    .x
+                            });
+                            let tab_h = (text_w + 34.0).clamp(62.0, 122.0);
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(rail_w, tab_h), Sense::click());
+                            let hovered = resp.hovered();
+
+                            let bg = if is_expanded {
+                                theme::accent_amber_fill()
+                            } else if hovered {
+                                theme::bg_control_hover()
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let fg = if is_expanded {
+                                theme::accent_amber()
+                            } else if hovered {
+                                theme::text_primary()
+                            } else {
+                                theme::text_secondary()
+                            };
+
+                            let p = ui.painter();
+                            if bg != Color32::TRANSPARENT {
+                                p.rect_filled(rect.shrink2(Vec2::new(1.5, 0.0)), 4.0, bg);
+                            }
+                            if is_expanded {
+                                p.rect_filled(
+                                    Rect::from_min_max(
+                                        Pos2::new(rect.max.x - 2.5, rect.min.y + 4.0),
+                                        Pos2::new(rect.max.x, rect.max.y - 4.0),
+                                    ),
+                                    1.0,
+                                    theme::accent_amber(),
+                                );
+                            }
+
+                            p.text(
+                                Pos2::new(rect.center().x, rect.min.y + 13.0),
+                                Align2::CENTER_CENTER,
+                                pid.icon(),
+                                FontId::proportional(13.0),
+                                fg,
+                            );
+
+                            let galley = ui.fonts_mut(|f| f.layout_no_wrap(label, font_id, fg));
+                            let text_h = galley.size().y;
+                            let text_pos =
+                                Pos2::new(rect.center().x + text_h * 0.5, rect.min.y + 24.0);
+                            let mut text_shape = egui::epaint::TextShape::new(text_pos, galley, fg);
+                            text_shape.angle = std::f32::consts::FRAC_PI_2;
+                            p.add(egui::Shape::Text(text_shape));
+
+                            let tip = if is_expanded {
+                                format!("{} — {}", pid.title(), tr("panel.rail.click_collapse"))
+                            } else {
+                                format!("{} — {}", pid.title(), tr("panel.rail.click_open"))
+                            };
+                            let resp = resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(tip);
+                            if resp.clicked() {
+                                layout.toggle_rail_docker(pid);
+                            }
+                        }
+                    });
+                });
+        },
+    );
+
+    // Tombol ••• (Tambah / Kelola Docker) selalu tetap rapi di bagian bawah rail
+    ui.allocate_ui_with_layout(
+        Vec2::new(rail_w, dots_footer_h),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.add_space(4.0);
+            let dots_btn = ui
+                .add_sized(
+                    Vec2::new(rail_w - 4.0, 26.0),
+                    egui::Button::new(
+                        RichText::new(icons::DOTS_THREE)
+                            .size(16.0)
+                            .color(theme::text_secondary()),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(5)),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tr("panel.rail.more_tip"));
+
+            egui::Popup::menu(&dots_btn).show(|ui| {
+                ui.set_min_width(210.0);
+                ui.label(
+                    RichText::new(tr("panel.rail.menu_title"))
+                        .size(10.5)
+                        .strong()
+                        .color(theme::text_muted()),
+                );
+                ui.separator();
+
+                for pid in PanelId::RAIL_MANAGED {
+                    let st = layout.state(pid);
+                    let is_open = st.visible;
+                    let check = if is_open { icons::CHECK } else { "  " };
+                    let shortcut_hint = if pid == PanelId::Transformations {
+                        "  (Alt+F7)"
+                    } else {
+                        ""
+                    };
+                    if ui
+                        .button(format!(
+                            "{check}  {}  {}{shortcut_hint}",
+                            pid.icon(),
+                            pid.title()
+                        ))
+                        .clicked()
+                    {
+                        if is_open {
+                            layout.state_mut(pid).visible = false;
+                        } else {
+                            layout.open_and_focus_docker(pid);
+                        }
+                        ui.close();
+                    }
+                }
+
+                ui.separator();
+                let tb_open = layout.state(PanelId::Toolbox).visible;
+                let tb_check = if tb_open { icons::CHECK } else { "  " };
+                if ui
+                    .button(format!(
+                        "{tb_check}  {}  {}",
+                        PanelId::Toolbox.icon(),
+                        PanelId::Toolbox.title()
+                    ))
+                    .clicked()
+                {
+                    layout.state_mut(PanelId::Toolbox).visible = !tb_open;
+                    ui.close();
+                }
+
+                ui.separator();
+                if ui
+                    .button(format!(
+                        "{}  {}",
+                        icons::ARROW_COUNTER_CLOCKWISE,
+                        tr("menu.window.reset_layout")
+                    ))
+                    .clicked()
+                {
+                    layout.reset_default();
+                    ui.close();
+                }
+            });
+        },
+    );
 }

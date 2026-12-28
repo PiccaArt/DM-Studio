@@ -16,13 +16,16 @@ use crate::core::crop::{
     full_image_rect_mm,
 };
 use crate::core::document::{
-    CutMarksSettings, CutMarksStyle, Document, Layer, LayerId, LayerKind, LayerSelectMode,
-    MIN_LAYER_MM,
+    CutMarksSettings, CutMarksStyle, Document, GuideId, GuideLine, GuideOrientation,
+    GuideSnapTarget, Layer, LayerId, LayerKind, LayerSelectMode, MIN_LAYER_MM,
+    snap_guide_position_mm, snap_rect_to_guides_mm,
 };
 use crate::core::i18n::tr;
 use crate::core::image_asset::ImageAssetId;
 use crate::core::text::{DEFAULT_SAMPLE_TEXT, TextAlign, TextLayerData, estimate_text_box_mm};
-use crate::core::units::{mm_to_px_f64, pt_to_mm, px_to_mm};
+use crate::core::units::{
+    DisplayUnit, current_display_unit, mm_to_px_f64, pt_to_mm, px_to_mm, set_display_unit,
+};
 use crate::ui::fonts::text_font_id;
 use crate::ui::shortcuts::ShortcutAction;
 use crate::ui::theme;
@@ -342,6 +345,16 @@ enum ActiveCanvasDrag {
         start_pointer_mm: (f64, f64),
         orig_crop: CropRect,
     },
+    CreateGuide {
+        base_orientation: GuideOrientation,
+        orientation: GuideOrientation,
+        position_mm: f64,
+    },
+    MoveGuide {
+        guide_id: GuideId,
+        orientation: GuideOrientation,
+        position_mm: f64,
+    },
 }
 
 /// Aksi yang dipilih dari Menu Klik Kanan (Context Menu) di kanvas.
@@ -416,42 +429,17 @@ pub enum CanvasEvent {
     CancelTextEdit,
     ContextAction(ContextMenuAction),
     NotifyLockedLayer,
-}
-
-/// Satuan tampilan penggaris dan koordinat kursor (penyimpanan dokumen tetap dalam milimeter).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RulerUnit {
-    #[default]
-    Mm,
-    Cm,
-}
-
-impl RulerUnit {
-    pub const ALL: [Self; 2] = [Self::Mm, Self::Cm];
-
-    #[must_use]
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Mm => "mm",
-            Self::Cm => "cm",
-        }
-    }
-
-    #[must_use]
-    pub const fn menu_label(self) -> &'static str {
-        match self {
-            Self::Mm => "Milimeter (mm)",
-            Self::Cm => "Sentimeter (cm)",
-        }
-    }
-
-    #[must_use]
-    pub const fn mm_per_unit(self) -> f32 {
-        match self {
-            Self::Mm => 1.0,
-            Self::Cm => 10.0,
-        }
-    }
+    AddGuide {
+        orientation: GuideOrientation,
+        position_mm: f64,
+    },
+    MoveGuide {
+        guide_id: GuideId,
+        position_mm: f64,
+    },
+    RemoveGuide {
+        guide_id: GuideId,
+    },
 }
 
 /// State tampilan (kamera) dan interaksi kanvas.
@@ -467,9 +455,15 @@ pub struct CanvasView {
     pub show_margin_guides: bool,
     /// Tampilkan penggaris di tepi atas dan kiri kanvas.
     pub show_rulers: bool,
-    /// Satuan tampilan penggaris dan koordinat kursor (`mm` atau `cm`).
-    pub ruler_unit: RulerUnit,
-    /// Apakah popup pilihan satuan penggaris (`mm` / `cm`) sedang terbuka.
+    /// Tampilkan garis bantu (*Guidelines*) di kanvas (`Ctrl+;`).
+    pub show_guides: bool,
+    /// Kunci semua garis bantu agar tidak tergeser saat menata foto (`Ctrl+Alt+;`).
+    pub lock_guides: bool,
+    /// Aktifkan tempel magnetis (*Snap to Guides*) saat menggeser layer.
+    pub snap_to_guides: bool,
+    /// ID garis bantu yang sedang dipilih (tampil merah putus-putus & bisa dihapus dengan `Delete`).
+    pub selected_guide: Option<GuideId>,
+    /// Apakah popup pilihan satuan penggaris (`mm` / `cm` / `m`) sedang terbuka.
     ruler_unit_menu_open: bool,
     /// Posisi kursor terakhir dalam koordinat kertas (mm), jika berada di atas kanvas.
     pub cursor_mm: Option<(f64, f64)>,
@@ -499,7 +493,10 @@ impl Default for CanvasView {
             needs_fit: true,
             show_margin_guides: true,
             show_rulers: true,
-            ruler_unit: RulerUnit::Mm,
+            show_guides: true,
+            lock_guides: false,
+            snap_to_guides: true,
+            selected_guide: None,
             ruler_unit_menu_open: false,
             cursor_mm: None,
             last_view_size: Vec2::new(800.0, 600.0),
@@ -686,6 +683,58 @@ impl CanvasView {
             Sense::click_and_drag(),
         );
 
+        // Area penggaris atas, kiri, dan pojok satuan (didefinisikan di awal agar klik-tarik
+        // keluar dari penggaris langsung menciptakan Guideline baru ala Photoshop / CorelDRAW).
+        let corner_box = Rect::from_min_max(full_rect.min, canvas_rect.min);
+        let top_ruler_bar = Rect::from_min_max(
+            Pos2::new(canvas_rect.min.x, full_rect.min.y),
+            Pos2::new(full_rect.max.x, canvas_rect.min.y),
+        );
+        let left_ruler_bar = Rect::from_min_max(
+            Pos2::new(full_rect.min.x, canvas_rect.min.y),
+            Pos2::new(canvas_rect.min.x, full_rect.max.y),
+        );
+        let (corner_resp, top_ruler_resp, left_ruler_resp) = if self.show_rulers {
+            let active_unit = current_display_unit();
+            let c_resp = ui
+                .interact(
+                    corner_box,
+                    ui.scope_id().with("ruler_unit_corner_btn"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "{} ({}) — {} (mm / cm / m)",
+                    tr("unit.tooltip"),
+                    active_unit.short_label(),
+                    ShortcutAction::CycleDisplayUnit.label()
+                ));
+            let mut t_resp = ui.interact(
+                top_ruler_bar,
+                ui.scope_id().with("ruler_top_bar_interact"),
+                Sense::click_and_drag(),
+            );
+            let mut l_resp = ui.interact(
+                left_ruler_bar,
+                ui.scope_id().with("ruler_left_bar_interact"),
+                Sense::click_and_drag(),
+            );
+            if !self.lock_guides {
+                t_resp = t_resp.on_hover_cursor(CursorIcon::ResizeVertical);
+                l_resp = l_resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
+            }
+            (Some(c_resp), Some(t_resp), Some(l_resp))
+        } else {
+            (None, None, None)
+        };
+
+        // Pastikan `selected_guide` tidak menunjuk ke guideline yang sudah dihapus (mis. setelah Undo)
+        if let Some(sel_gid) = self.selected_guide
+            && document.guide_by_id(sel_gid).is_none()
+        {
+            self.selected_guide = None;
+        }
+
         if canvas_rect.width() > 20.0 && canvas_rect.height() > 20.0 {
             self.last_view_size = canvas_rect.size();
             if self.needs_fit {
@@ -738,6 +787,7 @@ impl CanvasView {
         let primary_released = ui.input(|i| i.pointer.primary_released());
         let shift_held = ui.input(|i| i.modifiers.shift);
         let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        let alt_held = ui.input(|i| i.modifiers.alt);
 
         if response.dragged() && (middle_drag || (is_hand_mode && primary_down)) {
             self.pan_offset += response.drag_delta();
@@ -775,12 +825,192 @@ impl CanvasView {
         }
 
         // --- 4) Interaksi Layer (Mode Crop / Ubah Ukuran Bebas / Alat Pindah) ---
-        // Pastikan klik/seret yang dimulai di atas context bar melayang tidak membajak interaksi kanvas!
-        let pointer_latest = ui.input(|i| i.pointer.interact_pos());
+        // Gunakan `latest_pos()` agar posisi seret selalu mengikuti kursor asli tanpa loncat dari `press_origin`.
+        let pointer_latest =
+            ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
         let canvas_pointer_allowed = response.hovered() || self.active_drag.is_some();
         let mut hover_cursor_override: Option<CursorIcon> = None;
+        // Tunda penghapusan `active_drag` sampai akhir frame ini agar layer/placeholder
+        // tetap tergambar di posisi tujuan saat dilepas (tanpa kedip balik 1 frame ke posisi lama!).
+        let mut clear_drag_after_draw = false;
+        let mut instant_selected_override: Option<LayerId> = None;
+        let mut snapped_v_guide: Option<GuideId> = None;
+        let mut snapped_h_guide: Option<GuideId> = None;
+        let mut guide_drag_snap_target = GuideSnapTarget::None;
 
-        if !is_hand_mode && !middle_drag && canvas_pointer_allowed {
+        // --- 4a) Tarik Guideline Baru dari Penggaris Atas / Kiri (Photoshop / CorelDRAW) ---
+        if self.show_rulers
+            && !self.lock_guides
+            && !is_hand_mode
+            && !middle_drag
+            && self.active_drag.is_none()
+            && primary_pressed
+            && let Some(press_pos) = pointer_latest
+        {
+            if top_ruler_bar.contains(press_pos) {
+                let (_, my) = self.screen_to_mm(paper_rect, press_pos);
+                self.show_guides = true;
+                self.selected_guide = None;
+                self.context_menu = None;
+                self.ruler_unit_menu_open = false;
+                self.active_drag = Some(ActiveCanvasDrag::CreateGuide {
+                    base_orientation: GuideOrientation::Horizontal,
+                    orientation: GuideOrientation::Horizontal,
+                    position_mm: my,
+                });
+            } else if left_ruler_bar.contains(press_pos) {
+                let (mx, _) = self.screen_to_mm(paper_rect, press_pos);
+                self.show_guides = true;
+                self.selected_guide = None;
+                self.context_menu = None;
+                self.ruler_unit_menu_open = false;
+                self.active_drag = Some(ActiveCanvasDrag::CreateGuide {
+                    base_orientation: GuideOrientation::Vertical,
+                    orientation: GuideOrientation::Vertical,
+                    position_mm: mx,
+                });
+            }
+        }
+
+        // Proses lanjutan seret Guideline baru (`CreateGuide`) atau geser Guideline lama (`MoveGuide`)
+        let dragging_guide = matches!(
+            self.active_drag,
+            Some(ActiveCanvasDrag::CreateGuide { .. } | ActiveCanvasDrag::MoveGuide { .. })
+        );
+        if dragging_guide {
+            if (primary_down || primary_released)
+                && let Some(cur_pos) = pointer_latest
+            {
+                let cur_mm = self.screen_to_mm(paper_rect, cur_pos);
+                let over_ruler = self.show_rulers
+                    && (top_ruler_bar.contains(cur_pos)
+                        || left_ruler_bar.contains(cur_pos)
+                        || corner_box.contains(cur_pos));
+                // Feel berhenti (sticky detent) di tengah kertas (9 px) & tepi margin/kertas (5 px)
+                // untuk SEMUA ukuran kertas! Tahan Ctrl untuk sementara mematikan snap halus.
+                let center_tol_mm = 9.0 / f64::from(pt_per_mm.max(0.1));
+                let edge_tol_mm = 5.0 / f64::from(pt_per_mm.max(0.1));
+                match &mut self.active_drag {
+                    Some(ActiveCanvasDrag::CreateGuide {
+                        base_orientation,
+                        orientation,
+                        position_mm,
+                    }) => {
+                        *orientation = if alt_held {
+                            match *base_orientation {
+                                GuideOrientation::Horizontal => GuideOrientation::Vertical,
+                                GuideOrientation::Vertical => GuideOrientation::Horizontal,
+                            }
+                        } else {
+                            *base_orientation
+                        };
+                        let raw_mm = match *orientation {
+                            GuideOrientation::Horizontal => cur_mm.1,
+                            GuideOrientation::Vertical => cur_mm.0,
+                        };
+                        if !over_ruler && !ctrl_held {
+                            let (snapped, target) = snap_guide_position_mm(
+                                raw_mm,
+                                *orientation,
+                                document,
+                                center_tol_mm,
+                                edge_tol_mm,
+                            );
+                            *position_mm = snapped;
+                            guide_drag_snap_target = target;
+                        } else {
+                            *position_mm = raw_mm;
+                            guide_drag_snap_target = GuideSnapTarget::None;
+                        }
+                        hover_cursor_override = Some(if over_ruler {
+                            CursorIcon::NotAllowed
+                        } else if *orientation == GuideOrientation::Horizontal {
+                            CursorIcon::ResizeVertical
+                        } else {
+                            CursorIcon::ResizeHorizontal
+                        });
+                    }
+                    Some(ActiveCanvasDrag::MoveGuide {
+                        orientation,
+                        position_mm,
+                        ..
+                    }) => {
+                        let raw_mm = match *orientation {
+                            GuideOrientation::Horizontal => cur_mm.1,
+                            GuideOrientation::Vertical => cur_mm.0,
+                        };
+                        if !over_ruler && !ctrl_held {
+                            let (snapped, target) = snap_guide_position_mm(
+                                raw_mm,
+                                *orientation,
+                                document,
+                                center_tol_mm,
+                                edge_tol_mm,
+                            );
+                            *position_mm = snapped;
+                            guide_drag_snap_target = target;
+                        } else {
+                            *position_mm = raw_mm;
+                            guide_drag_snap_target = GuideSnapTarget::None;
+                        }
+                        hover_cursor_override = Some(if over_ruler {
+                            CursorIcon::NotAllowed
+                        } else if *orientation == GuideOrientation::Horizontal {
+                            CursorIcon::ResizeVertical
+                        } else {
+                            CursorIcon::ResizeHorizontal
+                        });
+                    }
+                    _ => {}
+                }
+            }
+
+            if primary_released || !primary_down {
+                let drop_in_canvas = pointer_latest.is_some_and(|p| canvas_rect.contains(p));
+                let drop_on_ruler = self.show_rulers
+                    && pointer_latest.is_some_and(|p| {
+                        top_ruler_bar.contains(p)
+                            || left_ruler_bar.contains(p)
+                            || corner_box.contains(p)
+                    });
+                match self.active_drag {
+                    Some(ActiveCanvasDrag::CreateGuide {
+                        orientation,
+                        position_mm,
+                        ..
+                    }) => {
+                        if drop_in_canvas && !drop_on_ruler {
+                            event = CanvasEvent::AddGuide {
+                                orientation,
+                                position_mm,
+                            };
+                        }
+                        clear_drag_after_draw = true;
+                    }
+                    Some(ActiveCanvasDrag::MoveGuide {
+                        guide_id,
+                        position_mm,
+                        ..
+                    }) => {
+                        if drop_on_ruler {
+                            event = CanvasEvent::RemoveGuide { guide_id };
+                            if self.selected_guide == Some(guide_id) {
+                                self.selected_guide = None;
+                            }
+                        } else {
+                            event = CanvasEvent::MoveGuide {
+                                guide_id,
+                                position_mm,
+                            };
+                        }
+                        clear_drag_after_draw = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if !dragging_guide && !is_hand_mode && !middle_drag && canvas_pointer_allowed {
             if let Some(cs) = crop_session.as_mut() {
                 let (fx, fy, fw, fh) = cs.full_rect_mm;
                 let crop_box_screen = Self::mm_rect_to_screen(
@@ -956,60 +1186,77 @@ impl CanvasView {
                     && let Some(press_pos) = pointer_latest
                     && canvas_rect.contains(press_pos)
                 {
-                    let (mx, my) = self.screen_to_mm(paper_rect, press_pos);
-                    if let Some(hit_id) = document.hit_test_layer(mx, my) {
-                        let select_mode = LayerSelectMode::from_modifiers(ctrl_held, shift_held);
-                        if select_mode != LayerSelectMode::Single {
-                            event = CanvasEvent::SelectLayer {
-                                layer_id: hit_id,
-                                mode: select_mode,
-                            };
-                        } else {
-                            let already_selected = selected_layers.contains(&hit_id);
-                            let narrow_on_click = already_selected && selected_layers.len() > 1;
-                            if !already_selected {
+                    // Cek klik pada Guideline terlebih dahulu (jika tampil & tidak terkunci)
+                    if self.show_guides
+                        && !self.lock_guides
+                        && let Some(hit_guide) =
+                            hit_test_guide(document, paper_rect, pt_per_mm, press_pos, 5.5)
+                    {
+                        self.selected_guide = Some(hit_guide.id);
+                        self.active_drag = Some(ActiveCanvasDrag::MoveGuide {
+                            guide_id: hit_guide.id,
+                            orientation: hit_guide.orientation,
+                            position_mm: hit_guide.position_mm,
+                        });
+                    } else {
+                        self.selected_guide = None;
+                        let (mx, my) = self.screen_to_mm(paper_rect, press_pos);
+                        if let Some(hit_id) = document.hit_test_layer(mx, my) {
+                            let select_mode =
+                                LayerSelectMode::from_modifiers(ctrl_held, shift_held);
+                            if select_mode != LayerSelectMode::Single {
                                 event = CanvasEvent::SelectLayer {
                                     layer_id: hit_id,
-                                    mode: LayerSelectMode::Single,
+                                    mode: select_mode,
                                 };
-                            }
-                            if let Some(layer) = document.layer_by_id(hit_id) {
-                                if layer.locked {
-                                    event = CanvasEvent::NotifyLockedLayer;
-                                } else {
-                                    // Jika layer yang diklik termasuk grup terpilih, geser semua grup sekaligus!
-                                    let drag_ids: Vec<LayerId> = if narrow_on_click {
-                                        selected_layers
-                                            .iter()
-                                            .copied()
-                                            .filter(|id| {
-                                                document
-                                                    .layer_by_id(*id)
-                                                    .is_some_and(|l| !l.locked && l.visible)
-                                            })
-                                            .collect()
-                                    } else {
-                                        vec![hit_id]
+                            } else {
+                                let already_selected = selected_layers.contains(&hit_id);
+                                let narrow_on_click = already_selected && selected_layers.len() > 1;
+                                if !already_selected {
+                                    event = CanvasEvent::SelectLayer {
+                                        layer_id: hit_id,
+                                        mode: LayerSelectMode::Single,
                                     };
-                                    self.active_drag = Some(ActiveCanvasDrag::MoveLayers {
-                                        layer_ids: drag_ids,
-                                        clicked_layer_id: hit_id,
-                                        narrow_on_click,
-                                        start_pointer_mm: (mx, my),
-                                        current_dx_mm: 0.0,
-                                        current_dy_mm: 0.0,
-                                    });
+                                    instant_selected_override = Some(hit_id);
+                                }
+                                if let Some(layer) = document.layer_by_id(hit_id) {
+                                    if layer.locked {
+                                        event = CanvasEvent::NotifyLockedLayer;
+                                    } else {
+                                        // Jika layer yang diklik termasuk grup terpilih, geser semua grup sekaligus!
+                                        let drag_ids: Vec<LayerId> = if narrow_on_click {
+                                            selected_layers
+                                                .iter()
+                                                .copied()
+                                                .filter(|id| {
+                                                    document
+                                                        .layer_by_id(*id)
+                                                        .is_some_and(|l| !l.locked && l.visible)
+                                                })
+                                                .collect()
+                                        } else {
+                                            vec![hit_id]
+                                        };
+                                        self.active_drag = Some(ActiveCanvasDrag::MoveLayers {
+                                            layer_ids: drag_ids,
+                                            clicked_layer_id: hit_id,
+                                            narrow_on_click,
+                                            start_pointer_mm: (mx, my),
+                                            current_dx_mm: 0.0,
+                                            current_dy_mm: 0.0,
+                                        });
+                                    }
                                 }
                             }
+                        } else {
+                            // Klik di area kosong (baik di dalam kertas maupun di luar kertas):
+                            // mulai kotak seleksi Marquee! (Ctrl atau Shift menambah ke pilihan lama)
+                            self.active_drag = Some(ActiveCanvasDrag::MarqueeSelect {
+                                start_mm: (mx, my),
+                                current_mm: (mx, my),
+                                additive: shift_held || ctrl_held,
+                            });
                         }
-                    } else {
-                        // Klik di area kosong (baik di dalam kertas maupun di luar kertas):
-                        // mulai kotak seleksi Marquee! (Ctrl atau Shift menambah ke pilihan lama)
-                        self.active_drag = Some(ActiveCanvasDrag::MarqueeSelect {
-                            start_mm: (mx, my),
-                            current_mm: (mx, my),
-                            additive: shift_held || ctrl_held,
-                        });
                     }
                 }
 
@@ -1028,29 +1275,60 @@ impl CanvasView {
                     }
                 }
 
-                if primary_down && let Some(cur_pos) = pointer_latest {
+                if (primary_down || primary_released)
+                    && let Some(cur_pos) = pointer_latest
+                {
                     let cur_mm = self.screen_to_mm(paper_rect, cur_pos);
                     match &mut self.active_drag {
                         Some(ActiveCanvasDrag::MoveLayers {
+                            layer_ids,
                             start_pointer_mm,
                             current_dx_mm,
                             current_dy_mm,
                             ..
                         }) => {
-                            *current_dx_mm = cur_mm.0 - start_pointer_mm.0;
-                            *current_dy_mm = cur_mm.1 - start_pointer_mm.1;
-                            hover_cursor_override = Some(CursorIcon::Move);
+                            let mut dx = cur_mm.0 - start_pointer_mm.0;
+                            let mut dy = cur_mm.1 - start_pointer_mm.1;
+                            // Magnetic Snap ke Guideline (tahan Alt untuk geser bebas sementara)
+                            if self.show_guides
+                                && self.snap_to_guides
+                                && !document.guides.is_empty()
+                                && !alt_held
+                                && let Some((bx, by, bw, bh)) =
+                                    combined_layers_bounds_mm(document, layer_ids)
+                            {
+                                let tol_mm = 6.0 / f64::from(pt_per_mm.max(0.1));
+                                let (sdx, sdy, vg, hg) = snap_rect_to_guides_mm(
+                                    bx + dx,
+                                    by + dy,
+                                    bw,
+                                    bh,
+                                    &document.guides,
+                                    tol_mm,
+                                );
+                                dx += sdx;
+                                dy += sdy;
+                                snapped_v_guide = vg;
+                                snapped_h_guide = hg;
+                            }
+                            *current_dx_mm = dx;
+                            *current_dy_mm = dy;
+                            if primary_down {
+                                hover_cursor_override = Some(CursorIcon::Move);
+                            }
                         }
                         Some(ActiveCanvasDrag::MarqueeSelect { current_mm, .. }) => {
                             *current_mm = cur_mm;
-                            hover_cursor_override = Some(CursorIcon::Crosshair);
+                            if primary_down {
+                                hover_cursor_override = Some(CursorIcon::Crosshair);
+                            }
                         }
                         _ => {}
                     }
                 }
 
-                if primary_released {
-                    match self.active_drag.take() {
+                if primary_released || (!primary_down && self.active_drag.is_some()) {
+                    match &self.active_drag {
                         Some(ActiveCanvasDrag::MoveLayers {
                             layer_ids,
                             clicked_layer_id,
@@ -1061,16 +1339,17 @@ impl CanvasView {
                         }) => {
                             if current_dx_mm.abs() > 1e-4 || current_dy_mm.abs() > 1e-4 {
                                 event = CanvasEvent::CommitMoveLayersDelta {
-                                    layer_ids,
-                                    dx_mm: current_dx_mm,
-                                    dy_mm: current_dy_mm,
+                                    layer_ids: layer_ids.clone(),
+                                    dx_mm: *current_dx_mm,
+                                    dy_mm: *current_dy_mm,
                                 };
-                            } else if narrow_on_click {
+                            } else if *narrow_on_click {
                                 event = CanvasEvent::SelectLayer {
-                                    layer_id: clicked_layer_id,
+                                    layer_id: *clicked_layer_id,
                                     mode: LayerSelectMode::Single,
                                 };
                             }
+                            clear_drag_after_draw = true;
                         }
                         Some(ActiveCanvasDrag::MarqueeSelect {
                             start_mm,
@@ -1090,17 +1369,30 @@ impl CanvasView {
                                 );
                                 event = CanvasEvent::SetSelection {
                                     layer_ids: hits,
-                                    additive,
+                                    additive: *additive,
                                 };
-                            } else if !additive && !selected_layers.is_empty() {
+                            } else if !*additive && !selected_layers.is_empty() {
                                 event = CanvasEvent::SetSelection {
                                     layer_ids: Vec::new(),
                                     additive: false,
                                 };
                             }
+                            clear_drag_after_draw = true;
                         }
                         _ => {}
                     }
+                }
+
+                if hover_cursor_override.is_none()
+                    && self.show_guides
+                    && !self.lock_guides
+                    && let Some(pos) = hovered_pos
+                    && let Some(hit_g) = hit_test_guide(document, paper_rect, pt_per_mm, pos, 5.5)
+                {
+                    hover_cursor_override = Some(match hit_g.orientation {
+                        GuideOrientation::Horizontal => CursorIcon::ResizeVertical,
+                        GuideOrientation::Vertical => CursorIcon::ResizeHorizontal,
+                    });
                 }
 
                 if hover_cursor_override.is_none()
@@ -1160,7 +1452,11 @@ impl CanvasView {
         }
 
         // --- 5) Ikon kursor kontekstual ---
-        if response.hovered() {
+        if dragging_guide {
+            if let Some(icon) = hover_cursor_override {
+                ui.ctx().set_cursor_icon(icon);
+            }
+        } else if response.hovered() {
             if is_hand_mode || middle_drag {
                 ui.ctx().set_cursor_icon(if response.dragged() {
                     CursorIcon::Grabbing
@@ -1342,6 +1638,147 @@ impl CanvasView {
             }
         }
 
+        // --- 7b) Garis Bantu (*Guidelines* ala Photoshop / CorelDRAW: Biru putus-putus, Merah saat dipilih/aktif) ---
+        if self.show_guides {
+            let moving_guide_id = match self.active_drag {
+                Some(ActiveCanvasDrag::MoveGuide { guide_id, .. }) => Some(guide_id),
+                _ => None,
+            };
+            let guide_blue = Color32::from_rgb(38, 115, 255);
+            let guide_red = Color32::from_rgb(245, 56, 56);
+
+            for guide in &document.guides {
+                if moving_guide_id == Some(guide.id) {
+                    continue;
+                }
+                let is_active = self.selected_guide == Some(guide.id)
+                    || snapped_v_guide == Some(guide.id)
+                    || snapped_h_guide == Some(guide.id);
+                let col = if is_active { guide_red } else { guide_blue };
+                draw_guide_line_on_canvas(
+                    &canvas_painter,
+                    canvas_rect,
+                    paper_rect,
+                    pt_per_mm,
+                    guide.orientation,
+                    guide.position_mm,
+                    col,
+                    if is_active { 1.4 } else { 1.1 },
+                );
+            }
+
+            // Pratinjau live saat sedang menarik Guideline baru atau menggeser Guideline lama
+            let live_drag_guide = match self.active_drag {
+                Some(ActiveCanvasDrag::CreateGuide {
+                    orientation,
+                    position_mm,
+                    ..
+                }) => Some((orientation, position_mm)),
+                Some(ActiveCanvasDrag::MoveGuide {
+                    orientation,
+                    position_mm,
+                    ..
+                }) => Some((orientation, position_mm)),
+                _ => None,
+            };
+            if let Some((orientation, pos_mm)) = live_drag_guide {
+                let over_ruler = self.show_rulers
+                    && pointer_latest.is_some_and(|p| {
+                        top_ruler_bar.contains(p)
+                            || left_ruler_bar.contains(p)
+                            || corner_box.contains(p)
+                    });
+                if !over_ruler {
+                    let is_center_snap = guide_drag_snap_target == GuideSnapTarget::PaperCenter;
+                    draw_guide_line_on_canvas(
+                        &canvas_painter,
+                        canvas_rect,
+                        paper_rect,
+                        pt_per_mm,
+                        orientation,
+                        pos_mm,
+                        if is_center_snap {
+                            Color32::from_rgb(255, 48, 128)
+                        } else {
+                            guide_red
+                        },
+                        if is_center_snap { 1.7 } else { 1.4 },
+                    );
+                    // Penanda titik pusat kertas (diamond) saat guideline menempel tepat di tengah 50%
+                    if is_center_snap {
+                        let c = paper_rect.center();
+                        let d = 5.0_f32;
+                        canvas_painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(c.x, c.y - d),
+                                Pos2::new(c.x + d, c.y),
+                                Pos2::new(c.x, c.y + d),
+                                Pos2::new(c.x - d, c.y),
+                            ],
+                            Color32::from_rgb(255, 48, 128),
+                            Stroke::new(1.0, Color32::WHITE),
+                        ));
+                    }
+                }
+                if let Some(ptr) = pointer_latest {
+                    let active_unit = current_display_unit();
+                    let (pill_text, pill_w, pill_border) = if over_ruler {
+                        ("× Lepas untuk hapus".to_owned(), 124.0_f32, guide_red)
+                    } else {
+                        let axis = match orientation {
+                            GuideOrientation::Horizontal => "Y",
+                            GuideOrientation::Vertical => "X",
+                        };
+                        let val_str = active_unit.format_value(pos_mm);
+                        match guide_drag_snap_target {
+                            GuideSnapTarget::PaperCenter => (
+                                format!("{axis}: {val_str} • Center"),
+                                154.0,
+                                Color32::from_rgb(255, 48, 128),
+                            ),
+                            GuideSnapTarget::MarginEdge => (
+                                format!("{axis}: {val_str} • Margin"),
+                                154.0,
+                                theme::accent_amber(),
+                            ),
+                            GuideSnapTarget::PaperEdge => (
+                                format!("{axis}: {val_str} • Edge"),
+                                144.0,
+                                theme::accent_amber(),
+                            ),
+                            GuideSnapTarget::None => {
+                                (format!("{axis}: {val_str}"), 114.0, theme::accent_amber())
+                            }
+                        }
+                    };
+                    let badge_pos = Pos2::new(
+                        (ptr.x + 14.0)
+                            .clamp(canvas_rect.min.x + 6.0, canvas_rect.max.x - pill_w - 8.0),
+                        (ptr.y - 26.0).clamp(canvas_rect.min.y + 6.0, canvas_rect.max.y - 24.0),
+                    );
+                    let badge_rect = Rect::from_min_size(badge_pos, Vec2::new(pill_w, 20.0));
+                    canvas_painter.rect_filled(
+                        badge_rect,
+                        4.0,
+                        Color32::from_rgba_unmultiplied(24, 24, 24, 235),
+                    );
+                    canvas_painter.rect_stroke(
+                        badge_rect,
+                        4.0,
+                        Stroke::new(1.1, pill_border),
+                        egui::StrokeKind::Inside,
+                    );
+                    canvas_painter.text(
+                        badge_rect.center(),
+                        Align2::CENTER_CENTER,
+                        pill_text,
+                        FontId::monospace(10.5),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
+
         // --- 8) Overlay Mode Crop / Ubah Ukuran Bebas / Seleksi ---
         if let Some(cs) = crop_session.as_mut() {
             let (fx, fy, fw, fh) = cs.full_rect_mm;
@@ -1455,8 +1892,9 @@ impl CanvasView {
             let mut next_bar_pos = clamp_bar_pos(bar_pos, canvas_rect, 450.0, 40.0);
 
             let (_, _, out_w, out_h) = cs.computed_result_rect_mm();
-            let mut input_w = out_w;
-            let mut input_h = out_h;
+            let unit = current_display_unit();
+            let mut input_w = unit.from_mm(out_w);
+            let mut input_h = unit.from_mm(out_h);
             let current_ratio = if out_h > 1e-6 { out_w / out_h } else { 1.0 };
 
             egui::Area::new(egui::Id::unique("crop_floating_bar"))
@@ -1490,14 +1928,14 @@ impl CanvasView {
                                         .color(theme::accent_amber()),
                                 );
 
-                                // Input Lebar (mm)
+                                // Input Lebar (satuan global)
                                 ui.label(egui::RichText::new("L").small().weak());
                                 let w_resp = ui.add(
                                     egui::DragValue::new(&mut input_w)
-                                        .speed(0.5)
-                                        .range(MIN_LAYER_MM..=2000.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" mm"),
+                                        .speed(unit.drag_speed())
+                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+                                        .fixed_decimals(unit.decimals())
+                                        .suffix(unit.suffix()),
                                 );
 
                                 // Tombol Link / Unlink rasio L & T
@@ -1519,30 +1957,32 @@ impl CanvasView {
                                     cs.link_size_ratio = !cs.link_size_ratio;
                                 }
 
-                                // Input Tinggi (mm)
+                                // Input Tinggi (satuan global)
                                 ui.label(egui::RichText::new("T").small().weak());
                                 let h_resp = ui.add(
                                     egui::DragValue::new(&mut input_h)
-                                        .speed(0.5)
-                                        .range(MIN_LAYER_MM..=2000.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" mm"),
+                                        .speed(unit.drag_speed())
+                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+                                        .fixed_decimals(unit.decimals())
+                                        .suffix(unit.suffix()),
                                 );
 
                                 if w_resp.changed() {
+                                    let w_mm = unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
                                     let final_h = if cs.link_size_ratio {
-                                        (input_w / current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+                                        (w_mm / current_ratio).clamp(MIN_LAYER_MM, 2000.0)
                                     } else {
-                                        input_h
+                                        unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0)
                                     };
-                                    cs.set_custom_size_mm(input_w, final_h);
+                                    cs.set_custom_size_mm(w_mm, final_h);
                                 } else if h_resp.changed() {
+                                    let h_mm = unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
                                     let final_w = if cs.link_size_ratio {
-                                        (input_h * current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+                                        (h_mm * current_ratio).clamp(MIN_LAYER_MM, 2000.0)
                                     } else {
-                                        input_w
+                                        unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0)
                                     };
-                                    cs.set_custom_size_mm(final_w, input_h);
+                                    cs.set_custom_size_mm(final_w, h_mm);
                                 }
 
                                 ui.separator();
@@ -1618,8 +2058,9 @@ impl CanvasView {
             } else {
                 1.0
             };
-            let mut input_w = ft.width_mm;
-            let mut input_h = ft.height_mm;
+            let unit = current_display_unit();
+            let mut input_w = unit.from_mm(ft.width_mm);
+            let mut input_h = unit.from_mm(ft.height_mm);
 
             egui::Area::new(egui::Id::unique("free_transform_floating_bar"))
                 .fixed_pos(next_bar_pos)
@@ -1647,10 +2088,10 @@ impl CanvasView {
                                 ui.label(egui::RichText::new("L").small().weak());
                                 let w_resp = ui.add(
                                     egui::DragValue::new(&mut input_w)
-                                        .speed(0.5)
-                                        .range(MIN_LAYER_MM..=2000.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" mm"),
+                                        .speed(unit.drag_speed())
+                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+                                        .fixed_decimals(unit.decimals())
+                                        .suffix(unit.suffix()),
                                 );
 
                                 let link_icon = if ft.link_aspect {
@@ -1674,20 +2115,20 @@ impl CanvasView {
                                 ui.label(egui::RichText::new("T").small().weak());
                                 let h_resp = ui.add(
                                     egui::DragValue::new(&mut input_h)
-                                        .speed(0.5)
-                                        .range(MIN_LAYER_MM..=2000.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" mm"),
+                                        .speed(unit.drag_speed())
+                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
+                                        .fixed_decimals(unit.decimals())
+                                        .suffix(unit.suffix()),
                                 );
 
                                 if w_resp.changed() {
-                                    ft.width_mm = input_w.clamp(MIN_LAYER_MM, 2000.0);
+                                    ft.width_mm = unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
                                     if ft.link_aspect {
                                         ft.height_mm =
                                             (ft.width_mm / current_ratio).clamp(MIN_LAYER_MM, 2000.0);
                                     }
                                 } else if h_resp.changed() {
-                                    ft.height_mm = input_h.clamp(MIN_LAYER_MM, 2000.0);
+                                    ft.height_mm = unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
                                     if ft.link_aspect {
                                         ft.width_mm =
                                             (ft.height_mm * current_ratio).clamp(MIN_LAYER_MM, 2000.0);
@@ -1838,11 +2279,16 @@ impl CanvasView {
                 });
 
             self.text_editor_pos = Some(clamp_bar_pos(next_pos, canvas_rect, editor_w, editor_h));
-        } else if !selected_layers.is_empty() {
+        } else if !selected_layers.is_empty() || instant_selected_override.is_some() {
+            let instant_slice = instant_selected_override.map(|id| [id]);
+            let draw_selected: &[LayerId] = match instant_slice.as_ref() {
+                Some(arr) => arr.as_slice(),
+                None => selected_layers,
+            };
             let mut group_bounds: Option<Rect> = None;
             let mut visible_selected_count = 0_usize;
 
-            for &sel_id in selected_layers {
+            for &sel_id in draw_selected {
                 if let Some(layer) = document.layer_by_id(sel_id)
                     && layer.visible
                 {
@@ -1865,7 +2311,7 @@ impl CanvasView {
                         None => sel_rect,
                     });
 
-                    if selected_layers.len() == 1 {
+                    if draw_selected.len() == 1 {
                         for corner in [
                             sel_rect.left_top(),
                             sel_rect.right_top(),
@@ -1914,11 +2360,12 @@ impl CanvasView {
         }
 
         // Gambar kotak Marquee Selection jika pengguna sedang menyeret seleksi dari area kosong/luar kertas
-        if let Some(ActiveCanvasDrag::MarqueeSelect {
-            start_mm,
-            current_mm,
-            ..
-        }) = self.active_drag
+        if !clear_drag_after_draw
+            && let Some(ActiveCanvasDrag::MarqueeSelect {
+                start_mm,
+                current_mm,
+                ..
+            }) = self.active_drag
         {
             let x1 = start_mm.0.min(current_mm.0);
             let y1 = start_mm.1.min(current_mm.1);
@@ -1937,33 +2384,6 @@ impl CanvasView {
                 5.0,
                 3.0,
             );
-        }
-
-        // Info halus di kertas kosong saat belum ada layer
-        if document.layers.is_empty() && paper_rect.width() > 140.0 && paper_rect.height() > 90.0 {
-            let info_text = format!(
-                "{} • {:.1} × {:.1} mm • {} DPI",
-                document.settings.preset.short_name(),
-                document.width_mm(),
-                document.height_mm(),
-                document.settings.dpi
-            );
-            canvas_painter.text(
-                paper_rect.center() - Vec2::new(0.0, 10.0),
-                Align2::CENTER_CENTER,
-                info_text,
-                FontId::proportional(13.0),
-                Color32::from_rgb(175, 180, 188),
-            );
-            if paper_rect.height() > 130.0 {
-                canvas_painter.text(
-                    paper_rect.center() + Vec2::new(0.0, 12.0),
-                    Align2::CENTER_CENTER,
-                    "Seret foto ke sini • Ctrl+V untuk tempel • Ctrl+I untuk impor",
-                    FontId::proportional(11.0),
-                    Color32::from_rgb(192, 196, 204),
-                );
-            }
         }
 
         // --- 9) Overlay visual saat file sedang diseret dari File Explorer (Drag & Drop) ---
@@ -2067,58 +2487,35 @@ impl CanvasView {
             }
         }
 
-        // --- 10) Gambar penggaris (atas & kiri) + tombol sudut satuan mm / cm yang bisa diklik ---
+        // --- 10) Gambar penggaris (atas & kiri) + tombol sudut satuan global mm / cm / m ---
         if self.show_rulers {
-            let corner_box = Rect::from_min_max(full_rect.min, canvas_rect.min);
-            let corner_resp = ui
-                .interact(
-                    corner_box,
-                    ui.scope_id().with("ruler_unit_corner_btn"),
-                    Sense::click(),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!(
-                    "Satuan penggaris: {} — Klik untuk ganti (mm / cm)",
-                    self.ruler_unit.short_label()
-                ));
-
-            let top_bar = Rect::from_min_max(
-                Pos2::new(canvas_rect.min.x, full_rect.min.y),
-                Pos2::new(full_rect.max.x, canvas_rect.min.y),
-            );
-            let left_bar = Rect::from_min_max(
-                Pos2::new(full_rect.min.x, canvas_rect.min.y),
-                Pos2::new(canvas_rect.min.x, full_rect.max.y),
-            );
-            let top_ruler_resp = ui.interact(
-                top_bar,
-                ui.scope_id().with("ruler_top_bar_interact"),
-                Sense::click(),
-            );
-            let left_ruler_resp = ui.interact(
-                left_bar,
-                ui.scope_id().with("ruler_left_bar_interact"),
-                Sense::click(),
-            );
-
-            if corner_resp.clicked()
-                || corner_resp.secondary_clicked()
-                || top_ruler_resp.secondary_clicked()
-                || left_ruler_resp.secondary_clicked()
+            let active_unit = current_display_unit();
+            let corner_hovered = corner_resp.as_ref().is_some_and(egui::Response::hovered);
+            if corner_resp
+                .as_ref()
+                .is_some_and(|r| r.clicked() || r.secondary_clicked())
+                || top_ruler_resp
+                    .as_ref()
+                    .is_some_and(egui::Response::secondary_clicked)
+                || left_ruler_resp
+                    .as_ref()
+                    .is_some_and(egui::Response::secondary_clicked)
             {
                 self.ruler_unit_menu_open = !self.ruler_unit_menu_open;
                 self.context_menu = None;
             }
 
+            let ruler_cursor_pos = effective_pointer_pos.or(pointer_latest);
             draw_rulers(
                 &painter,
                 full_rect,
                 canvas_rect,
                 paper_rect,
                 pt_per_mm,
-                self.ruler_unit,
-                corner_resp.hovered(),
+                active_unit,
+                corner_hovered,
                 self.ruler_unit_menu_open,
+                ruler_cursor_pos,
             );
 
             if self.ruler_unit_menu_open {
@@ -2140,10 +2537,10 @@ impl CanvasView {
                                 color: Color32::from_black_alpha(120),
                             })
                             .show(ui, |ui| {
-                                ui.set_min_width(142.0);
+                                ui.set_min_width(148.0);
                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                for unit in RulerUnit::ALL {
-                                    let selected = self.ruler_unit == unit;
+                                for unit in DisplayUnit::ALL {
+                                    let selected = active_unit == unit;
                                     let prefix = if selected { icons::CHECK } else { "   " };
                                     let label_color = if selected {
                                         theme::accent_amber()
@@ -2162,8 +2559,9 @@ impl CanvasView {
                                     };
                                     let btn = egui::Button::new(
                                         egui::RichText::new(format!(
-                                            "{prefix}  {}",
-                                            unit.menu_label()
+                                            "{prefix}  {} ({})",
+                                            tr(unit.i18n_key()),
+                                            unit.short_label()
                                         ))
                                         .size(11.5)
                                         .color(label_color),
@@ -2171,9 +2569,9 @@ impl CanvasView {
                                     .fill(fill)
                                     .stroke(stroke)
                                     .corner_radius(egui::CornerRadius::same(5))
-                                    .min_size(Vec2::new(134.0, 24.0));
+                                    .min_size(Vec2::new(140.0, 24.0));
                                     if ui.add(btn).clicked() {
-                                        self.ruler_unit = unit;
+                                        set_display_unit(unit);
                                         close_unit_menu = true;
                                     }
                                 }
@@ -2247,6 +2645,13 @@ impl CanvasView {
             if close_menu || clicked_outside {
                 self.context_menu = None;
             }
+        }
+
+        if clear_drag_after_draw {
+            self.active_drag = None;
+        }
+        if !matches!(event, CanvasEvent::None) {
+            ui.ctx().request_repaint();
         }
 
         event
@@ -3185,11 +3590,12 @@ fn apply_handle_resize(
     (left, top, new_w, new_h)
 }
 
-/// Memilih interval angka penggaris (dalam satuan aktif `mm` atau `cm`) agar label tidak saling bertumpuk.
-fn choose_ruler_step(pt_per_unit: f32, unit: RulerUnit) -> f32 {
+/// Memilih interval angka penggaris (dalam satuan aktif `mm`, `cm`, atau `m`) agar label tidak saling bertumpuk.
+fn choose_ruler_step(pt_per_unit: f32, unit: DisplayUnit) -> f32 {
     let candidates: &[f32] = match unit {
-        RulerUnit::Mm => &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0],
-        RulerUnit::Cm => &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0],
+        DisplayUnit::Mm => &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0],
+        DisplayUnit::Cm => &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0],
+        DisplayUnit::M => &[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0],
     };
     let min_label_spacing_pt = 48.0;
     for &step in candidates {
@@ -3202,29 +3608,38 @@ fn choose_ruler_step(pt_per_unit: f32, unit: RulerUnit) -> f32 {
 
 /// Menentukan jumlah sub-pembagian garis kecil untuk setiap langkah utama penggaris.
 fn ruler_minor_divisions(step_units: f32, pt_per_unit: f32) -> usize {
-    let is_power_of_ten = (step_units - 1.0).abs() < 1e-3
+    let is_power_of_ten = (step_units - 0.01).abs() < 1e-4
+        || (step_units - 0.1).abs() < 1e-3
+        || (step_units - 1.0).abs() < 1e-3
         || (step_units - 10.0).abs() < 1e-3
         || (step_units - 100.0).abs() < 1e-3;
+    let is_two_series = (step_units - 0.02).abs() < 1e-4
+        || (step_units - 0.2).abs() < 1e-3
+        || (step_units - 2.0).abs() < 1e-3
+        || (step_units - 20.0).abs() < 1e-3;
     if is_power_of_ten && (step_units / 10.0) * pt_per_unit >= 5.0 {
         10
-    } else if (step_units - 2.0).abs() < 1e-3 || (step_units - 20.0).abs() < 1e-3 {
+    } else if is_two_series {
         4
     } else {
         5
     }
 }
 
-/// Memformat angka penggaris agar rapi (`0`, `0.5`, `1`, `5`, tanpa `-0`).
+/// Memformat angka penggaris agar rapi (`0`, `0.05`, `0.5`, `1`, `5`, tanpa `-0`).
 fn format_ruler_value(val: f32) -> String {
-    let clean = if val.abs() < 1e-3 { 0.0 } else { val };
+    let clean = if val.abs() < 1e-4 { 0.0 } else { val };
     if (clean - clean.round()).abs() < 1e-3 {
         format!("{}", clean.round() as i32)
-    } else {
+    } else if ((clean * 10.0) - (clean * 10.0).round()).abs() < 1e-2 {
         format!("{clean:.1}")
+    } else {
+        format!("{clean:.2}")
     }
 }
 
-/// Menggambar penggaris (mm atau cm) di pinggir atas dan kiri kanvas beserta kotak satuan di sudut.
+/// Menggambar penggaris (`mm`, `cm`, atau `m`) di pinggir atas dan kiri kanvas beserta kotak satuan di sudut
+/// serta garis penanda posisi kursor berjalan (*live cursor tracker tick*).
 #[allow(clippy::too_many_arguments)]
 fn draw_rulers(
     painter: &egui::Painter,
@@ -3232,9 +3647,10 @@ fn draw_rulers(
     canvas_rect: Rect,
     paper_rect: Rect,
     pt_per_mm: f32,
-    unit: RulerUnit,
+    unit: DisplayUnit,
     corner_hovered: bool,
     menu_open: bool,
+    cursor_pos: Option<Pos2>,
 ) {
     let ruler_bg = theme::bg_chrome();
     let ruler_border = theme::border_subtle();
@@ -3264,7 +3680,7 @@ fn draw_rulers(
     };
     painter.rect_filled(corner_box, 0.0, corner_bg);
 
-    let pt_per_unit = pt_per_mm * unit.mm_per_unit();
+    let pt_per_unit = pt_per_mm * (unit.mm_per_unit() as f32);
     let step_units = choose_ruler_step(pt_per_unit, unit);
     let minor_divs = ruler_minor_divisions(step_units, pt_per_unit);
     let minor_step_units = step_units / minor_divs as f32;
@@ -3379,6 +3795,35 @@ fn draw_rulers(
         Stroke::NONE,
     ));
 
+    // Penanda posisi kursor berjalan pada penggaris atas & kiri (gaya Photoshop / CorelDRAW)
+    if let Some(pos) = cursor_pos {
+        let tracker_col = if theme::is_light_theme() {
+            Color32::from_rgb(24, 24, 24)
+        } else {
+            theme::accent_amber()
+        };
+        if pos.x >= canvas_rect.min.x && pos.x <= canvas_rect.max.x {
+            draw_dashed_line(
+                painter,
+                Pos2::new(pos.x, top_bar.min.y + 1.0),
+                Pos2::new(pos.x, top_bar.max.y),
+                Stroke::new(1.2, tracker_col),
+                3.0,
+                2.0,
+            );
+        }
+        if pos.y >= canvas_rect.min.y && pos.y <= canvas_rect.max.y {
+            draw_dashed_line(
+                painter,
+                Pos2::new(left_bar.min.x + 1.0, pos.y),
+                Pos2::new(left_bar.max.x, pos.y),
+                Stroke::new(1.2, tracker_col),
+                3.0,
+                2.0,
+            );
+        }
+    }
+
     painter.line_segment(
         [
             Pos2::new(full_rect.min.x, canvas_rect.min.y),
@@ -3393,6 +3838,105 @@ fn draw_rulers(
         ],
         Stroke::new(1.0, ruler_border),
     );
+}
+
+/// Menguji apakah kursor berada tepat di atas salah satu garis bantu (*Guideline*) yang tampak.
+fn hit_test_guide(
+    document: &Document,
+    paper_rect: Rect,
+    pt_per_mm: f32,
+    pos: Pos2,
+    hit_radius_pt: f32,
+) -> Option<GuideLine> {
+    let mut best: Option<(f32, GuideLine)> = None;
+    for &guide in &document.guides {
+        let dist = match guide.orientation {
+            GuideOrientation::Horizontal => {
+                let y = paper_rect.min.y + guide.position_mm as f32 * pt_per_mm;
+                (pos.y - y).abs()
+            }
+            GuideOrientation::Vertical => {
+                let x = paper_rect.min.x + guide.position_mm as f32 * pt_per_mm;
+                (pos.x - x).abs()
+            }
+        };
+        if dist <= hit_radius_pt && best.is_none_or(|(d, _)| dist < d) {
+            best = Some((dist, guide));
+        }
+    }
+    best.map(|(_, g)| g)
+}
+
+/// Menggambar satu garis bantu putus-putus melintasi seluruh tinggi/lebar kanvas.
+#[allow(clippy::too_many_arguments)]
+fn draw_guide_line_on_canvas(
+    painter: &egui::Painter,
+    canvas_rect: Rect,
+    paper_rect: Rect,
+    pt_per_mm: f32,
+    orientation: GuideOrientation,
+    position_mm: f64,
+    color: Color32,
+    width: f32,
+) {
+    let stroke = Stroke::new(width, color);
+    match orientation {
+        GuideOrientation::Horizontal => {
+            let y = paper_rect.min.y + position_mm as f32 * pt_per_mm;
+            if y >= canvas_rect.min.y - 2.0 && y <= canvas_rect.max.y + 2.0 {
+                draw_dashed_line(
+                    painter,
+                    Pos2::new(canvas_rect.min.x, y),
+                    Pos2::new(canvas_rect.max.x, y),
+                    stroke,
+                    5.0,
+                    3.5,
+                );
+            }
+        }
+        GuideOrientation::Vertical => {
+            let x = paper_rect.min.x + position_mm as f32 * pt_per_mm;
+            if x >= canvas_rect.min.x - 2.0 && x <= canvas_rect.max.x + 2.0 {
+                draw_dashed_line(
+                    painter,
+                    Pos2::new(x, canvas_rect.min.y),
+                    Pos2::new(x, canvas_rect.max.y),
+                    stroke,
+                    5.0,
+                    3.5,
+                );
+            }
+        }
+    }
+}
+
+/// Menghitung kotak pembatas gabungan `(min_x, min_y, width, height)` dalam mm untuk sekelompok layer.
+fn combined_layers_bounds_mm(
+    document: &Document,
+    layer_ids: &[LayerId],
+) -> Option<(f64, f64, f64, f64)> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &id in layer_ids {
+        if let Some(l) = document.layer_by_id(id) {
+            min_x = min_x.min(l.x_mm);
+            min_y = min_y.min(l.y_mm);
+            max_x = max_x.max(l.x_mm + l.width_mm);
+            max_y = max_y.max(l.y_mm + l.height_mm);
+        }
+    }
+    if min_x.is_finite() && min_y.is_finite() {
+        Some((
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        ))
+    } else {
+        None
+    }
 }
 
 /// Menggambar persegi dengan garis putus-putus.
@@ -3625,7 +4169,7 @@ fn draw_placeholder_slot(
         painter.text(
             center + Vec2::new(0.0, icon_sz * 0.45 + 13.0),
             Align2::CENTER_CENTER,
-            format!("{width_mm:.0}×{height_mm:.0} mm"),
+            current_display_unit().format_compact_dims(width_mm, height_mm),
             FontId::proportional(9.5),
             Color32::from_rgb(115, 126, 145),
         );
@@ -3645,14 +4189,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn skala_dan_format_penggaris_mm_dan_cm_akurat() {
-        assert_eq!(RulerUnit::Mm.mm_per_unit(), 1.0);
-        assert_eq!(RulerUnit::Cm.mm_per_unit(), 10.0);
+    fn skala_dan_format_penggaris_mm_cm_meter_akurat() {
+        assert!((DisplayUnit::Mm.mm_per_unit() - 1.0).abs() < 1e-9);
+        assert!((DisplayUnit::Cm.mm_per_unit() - 10.0).abs() < 1e-9);
+        assert!((DisplayUnit::M.mm_per_unit() - 1000.0).abs() < 1e-9);
         assert_eq!(format_ruler_value(-0.0001), "0");
         assert_eq!(format_ruler_value(10.0), "10");
         assert_eq!(format_ruler_value(1.5), "1.5");
-        assert_eq!(choose_ruler_step(2.0, RulerUnit::Mm), 50.0);
-        assert_eq!(choose_ruler_step(20.0, RulerUnit::Cm), 5.0);
-        assert_eq!(choose_ruler_step(60.0, RulerUnit::Cm), 1.0);
+        assert_eq!(format_ruler_value(0.05), "0.05");
+        assert_eq!(choose_ruler_step(2.0, DisplayUnit::Mm), 50.0);
+        assert_eq!(choose_ruler_step(20.0, DisplayUnit::Cm), 5.0);
+        assert_eq!(choose_ruler_step(60.0, DisplayUnit::Cm), 1.0);
+        assert_eq!(choose_ruler_step(1890.0, DisplayUnit::M), 0.05);
     }
 }

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::core::i18n::Language;
+use crate::core::units::DisplayUnit;
 
 /// Mode tema antarmuka DM Studio (Gelap Obsidian atau Terang Studio).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -93,7 +94,38 @@ impl RecentProjectEntry {
     }
 }
 
-/// Penyimpanan riwayat proyek terbaru, bahasa antarmuka, serta preferensi Welcome Screen.
+/// Sisi tempel (*Dock*) panel modular untuk penyimpanan JSON workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedDockSide {
+    Left,
+    Right,
+}
+
+/// Posisi tersimpan satu kotak panel modular (menempel di Dock atau melayang bebas dalam piksel bulat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedPanelPlacement {
+    Docked { side: SavedDockSide, order: usize },
+    Floating { x: i32, y: i32, w: i32, h: i32 },
+}
+
+/// Keadaan tersimpan satu panel modular berdasarkan kunci nama stabilnya.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPanelState {
+    pub id: String,
+    pub visible: bool,
+    pub collapsed: bool,
+    pub placement: SavedPanelPlacement,
+    pub last_dock_side: SavedDockSide,
+}
+
+/// Tata letak workspace buatan pengguna yang otomatis disimpan & dipulihkan saat aplikasi dibuka lagi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWorkspaceLayout {
+    pub toolbar_two_columns: bool,
+    pub panels: Vec<SavedPanelState>,
+}
+
+/// Penyimpanan riwayat proyek terbaru, bahasa antarmuka, tata letak workspace, serta preferensi Welcome Screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentStore {
     /// Jika `true`, Welcome Screen otomatis ditampilkan saat aplikasi dibuka.
@@ -106,6 +138,12 @@ pub struct RecentStore {
     /// Tema antarmuka aktif (`Dark` atau `Light`).
     #[serde(default)]
     pub theme_mode: ThemeMode,
+    /// Satuan pengukuran global aktif (`mm`, `cm`, `m`).
+    #[serde(default)]
+    pub display_unit: DisplayUnit,
+    /// Tata letak panel modular terakhir yang ditata pengguna (opsional, kompatibel mundur).
+    #[serde(default)]
+    pub workspace_layout: Option<SavedWorkspaceLayout>,
     #[serde(default)]
     pub entries: Vec<RecentProjectEntry>,
 }
@@ -116,6 +154,8 @@ impl Default for RecentStore {
             show_welcome_on_startup: true,
             language: Language::Id,
             theme_mode: ThemeMode::Dark,
+            display_unit: DisplayUnit::Mm,
+            workspace_layout: None,
             entries: Vec::new(),
         }
     }
@@ -360,10 +400,27 @@ mod tests {
     #[test]
     fn simpan_dan_muat_preferensi_welcome_screen_berhasil() {
         let tmp = std::env::temp_dir().join("dm_studio_test_recent_store.json");
+        let saved_ws = SavedWorkspaceLayout {
+            toolbar_two_columns: false,
+            panels: vec![SavedPanelState {
+                id: "transformations".to_owned(),
+                visible: true,
+                collapsed: false,
+                placement: SavedPanelPlacement::Floating {
+                    x: 120,
+                    y: 90,
+                    w: 280,
+                    h: 320,
+                },
+                last_dock_side: SavedDockSide::Right,
+            }],
+        };
         let mut store = RecentStore {
             show_welcome_on_startup: false,
             language: Language::En,
             theme_mode: ThemeMode::Light,
+            display_unit: DisplayUnit::Cm,
+            workspace_layout: Some(saved_ws.clone()),
             entries: Vec::new(),
         };
         store.record_path(Path::new("D:\\Studio\\pas_foto.dmps"));
@@ -375,6 +432,8 @@ mod tests {
         assert!(!loaded.show_welcome_on_startup);
         assert_eq!(loaded.language, Language::En);
         assert_eq!(loaded.theme_mode, ThemeMode::Light);
+        assert_eq!(loaded.display_unit, DisplayUnit::Cm);
+        assert_eq!(loaded.workspace_layout, Some(saved_ws));
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].file_name, "pas_foto.dmps");
     }

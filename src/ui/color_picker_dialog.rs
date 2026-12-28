@@ -237,15 +237,26 @@ impl ColorPickerDialog {
         let prev_rgba = self.current_rgba();
         let mut window_open = true;
 
-        egui::Window::new(format!("{}  {}", icons::PALETTE, tr("cp.window_title")))
+        let dialog_title = format!("{}  {}", icons::PALETTE, tr("cp.window_title"));
+        egui::Window::new(&dialog_title)
             .id(egui::Id::unique("pro_color_picker_window"))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .movable(true)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen_rect.center())
+            .constrain_to(screen_rect)
+            .frame(theme::dialog_window_frame())
             .fixed_size([696.0, 0.0])
             .order(egui::Order::Foreground)
-            .open(&mut window_open)
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if theme::dialog_header_bar(ui, &dialog_title, true) {
+                    window_open = false;
+                }
+                theme::dialog_body_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 8.0;
 
                 ui.horizontal_top(|ui| {
@@ -515,6 +526,7 @@ impl ColorPickerDialog {
                     {
                         cancel_requested = true;
                     }
+                });
                 });
             });
 

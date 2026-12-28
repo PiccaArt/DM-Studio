@@ -1,4 +1,4 @@
-//! Sistem Tema Dual Dinamis (**Obsidian Dark** & **Studio Light**) + Aksen Amber/Emas terpusat.
+//! Sistem Tema Dual Dinamis (**Antigravity Neutral Dark** & **Studio Light**) + Aksen Amber/Emas terpusat.
 //! Seluruh warna permukaan, tepi, teks, ikon semantik, tipografi, dan tombol seragam
 //! membaca palet aktif secara lock-free sehingga perpindahan Gelap ↔ Terang mulus 60 FPS.
 
@@ -11,7 +11,7 @@ use eframe::egui::{
 
 use crate::core::recent::ThemeMode;
 
-/// State global tema aktif (`false` = Obsidian Dark, `true` = Studio Light).
+/// State global tema aktif (`false` = Antigravity Neutral Dark, `true` = Studio Light).
 static IS_LIGHT_THEME: AtomicBool = AtomicBool::new(false);
 
 /// Palet warna lengkap untuk satu tema (Dark atau Light).
@@ -50,29 +50,29 @@ pub struct ThemePalette {
     pub grip_dot_idle: Color32,
 }
 
-/// Palet **Obsidian Studio Dark** (gelap pekat + aksen Amber/Emas hangat).
+/// Palet **Antigravity Neutral Dark** (abu-abu karbon murni ala IDE modern tanpa bias biru + aksen Amber hangat).
 pub const DARK_PALETTE: ThemePalette = ThemePalette {
-    bg_canvas: Color32::from_rgb(10, 11, 14),
-    bg_chrome: Color32::from_rgb(17, 18, 22),
-    bg_card: Color32::from_rgb(22, 24, 29),
-    bg_card_header: Color32::from_rgb(25, 28, 34),
-    bg_input: Color32::from_rgb(14, 16, 20),
-    bg_control: Color32::from_rgb(29, 32, 40),
-    bg_control_hover: Color32::from_rgb(39, 43, 54),
-    bg_control_active: Color32::from_rgb(48, 53, 66),
-    bg_layer_row: Color32::from_rgb(27, 30, 37),
+    bg_canvas: Color32::from_rgb(31, 31, 31),
+    bg_chrome: Color32::from_rgb(24, 24, 24),
+    bg_card: Color32::from_rgb(28, 28, 28),
+    bg_card_header: Color32::from_rgb(34, 34, 34),
+    bg_input: Color32::from_rgb(20, 20, 20),
+    bg_control: Color32::from_rgb(42, 42, 42),
+    bg_control_hover: Color32::from_rgb(53, 53, 53),
+    bg_control_active: Color32::from_rgb(64, 64, 64),
+    bg_layer_row: Color32::from_rgb(36, 36, 36),
 
-    border_subtle: Color32::from_rgb(38, 41, 51),
-    border_strong: Color32::from_rgb(56, 61, 75),
+    border_subtle: Color32::from_rgb(45, 45, 45),
+    border_strong: Color32::from_rgb(66, 66, 66),
 
     accent_amber: Color32::from_rgb(229, 164, 59),
     accent_amber_border: Color32::from_rgb(184, 126, 38),
-    accent_amber_fill: Color32::from_rgb(64, 46, 20),
-    accent_amber_soft: Color32::from_rgb(42, 32, 17),
+    accent_amber_fill: Color32::from_rgb(62, 46, 22),
+    accent_amber_soft: Color32::from_rgb(44, 34, 18),
 
-    text_primary: Color32::from_rgb(232, 234, 240),
-    text_secondary: Color32::from_rgb(156, 162, 178),
-    text_muted: Color32::from_rgb(108, 114, 128),
+    text_primary: Color32::from_rgb(228, 228, 228),
+    text_secondary: Color32::from_rgb(158, 158, 158),
+    text_muted: Color32::from_rgb(112, 112, 112),
 
     icon_emerald: Color32::from_rgb(76, 217, 139),
     icon_sky: Color32::from_rgb(90, 180, 255),
@@ -81,8 +81,8 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     icon_coral: Color32::from_rgb(240, 108, 108),
     icon_cyan: Color32::from_rgb(77, 214, 214),
 
-    icon_disabled: Color32::from_rgb(66, 70, 82),
-    grip_dot_idle: Color32::from_rgb(94, 100, 116),
+    icon_disabled: Color32::from_rgb(74, 74, 74),
+    grip_dot_idle: Color32::from_rgb(104, 104, 104),
 };
 
 /// Palet **Studio Light** (terang bersih ala studio profesional: latar kanvas abu-abu netral
@@ -284,7 +284,7 @@ pub const DIALOG_BTN_HEIGHT: f32 = 30.0;
 /// Tinggi seragam tombol aksi di bar opsi alat & context bar melayang.
 pub const BAR_BTN_HEIGHT: f32 = 24.0;
 
-/// Menerapkan tema **Obsidian Dark** atau **Studio Light** serta skala tipografi seragam
+/// Menerapkan tema **Antigravity Neutral Dark** atau **Studio Light** serta skala tipografi seragam
 /// ke seluruh `egui::Context`.
 pub fn apply_studio_theme(ctx: &egui::Context, mode: ThemeMode) {
     let is_light = mode == ThemeMode::Light;
@@ -506,4 +506,94 @@ pub fn cancel_bar_button(label: impl Into<String>) -> egui::Button<'static> {
     .stroke(Stroke::new(1.0, BTN_CANCEL_BORDER))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, BAR_BTN_HEIGHT))
+}
+
+/// Frame cangkang luar + header seragam untuk seluruh jendela dialog melayang (*Two-Tone Shell*):
+/// - **Tema Terang**: header & tepi luar Putih bersih (`#FFFFFF`) dengan 1 garis tepi luar halus.
+/// - **Tema Gelap**: header & tepi luar abu karbon pekat (`#181818`) dengan 1 garis tepi luar halus.
+pub fn dialog_window_frame() -> egui::Frame {
+    let is_light = is_light_theme();
+    let (shell_fill, edge_stroke) = if is_light {
+        (
+            Color32::from_rgb(255, 255, 255),
+            Color32::from_rgb(176, 184, 198),
+        )
+    } else {
+        (Color32::from_rgb(24, 24, 24), Color32::from_rgb(64, 64, 64))
+    };
+    egui::Frame::NONE
+        .fill(shell_fill)
+        .stroke(Stroke::new(1.0, edge_stroke))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin {
+            left: 5,
+            right: 5,
+            top: 4,
+            bottom: 5,
+        })
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 1,
+            color: Color32::from_black_alpha(if is_light { 58 } else { 195 }),
+        })
+}
+
+/// Header dialog bersih tanpa garis tepi/pemisah (menyatu penuh dengan warna cangkang luar).
+/// Mengembalikan `true` jika tombol tutup `×` diklik.
+pub fn dialog_header_bar(ui: &mut egui::Ui, title: &str, show_close: bool) -> bool {
+    let mut closed = false;
+    let p = palette();
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 4,
+            top: 4,
+            bottom: 6,
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(title)
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                if show_close {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let resp = ui
+                            .add_sized(
+                                Vec2::splat(22.0),
+                                egui::Button::new(
+                                    RichText::new(egui_phosphor::regular::X)
+                                        .size(13.5)
+                                        .color(p.text_secondary),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            closed = true;
+                        }
+                    });
+                }
+            });
+        });
+    closed
+}
+
+/// Frame isi dalam (*Two-Tone Body*) tanpa garis pinggir (`Stroke::NONE`) —
+/// murni mengandalkan kontras warna *two-tone* dengan cangkang luar & header.
+pub fn dialog_body_frame() -> egui::Frame {
+    let body_fill = if is_light_theme() {
+        Color32::from_rgb(237, 240, 245)
+    } else {
+        Color32::from_rgb(35, 35, 35)
+    };
+    egui::Frame::NONE
+        .fill(body_fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(egui::Margin::same(12))
 }

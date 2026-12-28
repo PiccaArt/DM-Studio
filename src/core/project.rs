@@ -18,7 +18,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::core::color::apply_color_adjustments_rgba;
-use crate::core::document::{CutMarksSettings, Document, DocumentSettings, Layer, LayerKind};
+use crate::core::document::{
+    CutMarksSettings, Document, DocumentSettings, GuideLine, Layer, LayerKind,
+};
 use crate::core::image_asset::{
     ImageAsset, ImageAssetId, ImageOrigin, PreviewImage, build_preview_rgba,
 };
@@ -55,6 +57,8 @@ struct ProjectManifest {
     settings: DocumentSettings,
     #[serde(default)]
     cut_marks: CutMarksSettings,
+    #[serde(default)]
+    guides: Vec<GuideLine>,
     layers: Vec<Layer>,
     assets: Vec<SerializedAsset>,
 }
@@ -198,6 +202,7 @@ pub fn save_project_to_file(document: &Document, path: &Path) -> Result<(), Stri
         format_version: FORMAT_VERSION,
         settings: document.settings.clone(),
         cut_marks: document.cut_marks,
+        guides: document.guides.clone(),
         layers: document.layers.clone(),
         assets: serialized_assets,
     };
@@ -549,6 +554,7 @@ pub fn load_project_from_file(path: &Path) -> Result<LoadedProject, String> {
     let document = Document::from_loaded_parts(
         manifest.settings,
         manifest.cut_marks,
+        manifest.guides,
         manifest.layers,
         assets_map,
     )
