@@ -55,6 +55,7 @@ use crate::ui::panels::{
     LayerDragState, MenuBarContext, PanelEvent, show_document_box_contents,
     show_layer_box_contents, show_menu_bar, show_status_bar,
 };
+use crate::ui::photo_assets_panel::{PhotoAssetsEvent, PhotoAssetsPanel};
 use crate::ui::placeholder_dialog::{PlaceholderDialog, PlaceholderDialogResult};
 use crate::ui::print_preview_dialog::{PrintPreviewDialog, PrintPreviewResult};
 use crate::ui::search_palette::{GlobalSearchBox, SearchContext};
@@ -226,13 +227,21 @@ impl DocumentTab {
             && self.document.layers.is_empty()
     }
 
+    fn has_focus_editing_mode(&self) -> bool {
+        self.crop_session.is_some() || self.color_session.is_some() || self.free_transform.is_some()
+    }
+
     fn cancel_editing_modes(&mut self) {
+        let was_focused = self.has_focus_editing_mode();
         self.free_transform = None;
         self.crop_session = None;
         self.color_session = None;
         self.text_session = None;
         self.canvas.cancel_active_drag();
         self.canvas.reset_context_bars();
+        if was_focused {
+            self.canvas.restore_saved_camera_smooth();
+        }
     }
 
     fn sync_textures(&mut self, ctx: &egui::Context) {
@@ -299,11 +308,12 @@ impl DocumentTab {
     }
 }
 
-/// Tujuan muat gambar asinkron (tab asal + opsional ID Placeholder yang akan diisi langsung).
+/// Tujuan muat gambar asinkron (tab asal, opsional ID Placeholder, atau khusus daftar ke baki Foto & Aset).
 #[derive(Debug, Clone, Copy)]
 struct LoaderTarget {
     tab_id: u64,
     fill_placeholder_id: Option<LayerId>,
+    register_assets_only: bool,
 }
 
 /// Konfirmasi penutupan tab atau aplikasi yang tertunda karena dokumen belum disimpan.
@@ -353,6 +363,7 @@ pub struct DmStudioApp {
     color_picker_dialog: ColorPickerDialog,
     color_histogram_panel: ColorHistogramPanelState,
     transform_panel: TransformPanelState,
+    photo_assets_panel: PhotoAssetsPanel,
     about_dialog: AboutDialog,
     export_pdf_dialog: ExportPdfDialog,
     print_preview_dialog: PrintPreviewDialog,
@@ -443,6 +454,7 @@ impl DmStudioApp {
             color_picker_dialog: ColorPickerDialog::default(),
             color_histogram_panel: ColorHistogramPanelState::default(),
             transform_panel: TransformPanelState::default(),
+            photo_assets_panel: PhotoAssetsPanel::default(),
             about_dialog: AboutDialog::default(),
             export_pdf_dialog: ExportPdfDialog::default(),
             print_preview_dialog: PrintPreviewDialog::default(),
@@ -458,11 +470,7 @@ impl DmStudioApp {
             was_transform_panel_visible: false,
             app_logo_texture,
             next_doc_number: 1,
-            status_message: Some((
-                "Siap. Tekan Ctrl+N (Dokumen Baru) atau Ctrl+O (Buka Proyek .dmps). Panel dapat digeser & Dock/Undock lewat titik geser."
-                    .to_owned(),
-                false,
-            )),
+            status_message: Some((tr("panel.status.ready"), false)),
         };
 
         // Jika dibuka lewat klik ganda file `.dmps` dari Windows File Explorer, langsung muat!
@@ -541,8 +549,9 @@ impl DmStudioApp {
         self.show_welcome = false;
         self.active_tool = Tool::Move;
         self.set_info(format!(
-            "Template \"{}\" dibuka ({slot_count} slot Placeholder siap seret foto).",
-            tpl.title()
+            "\"{}\" ({slot_count}) {}",
+            tpl.title(),
+            tr("msg.doc.template_opened")
         ));
     }
 
@@ -587,7 +596,7 @@ impl DmStudioApp {
                 if let Some(msg) = custom_info {
                     self.set_info(msg);
                 } else {
-                    self.set_info(format!("{}.", outcome.label));
+                    self.set_info(format!("{}.", tr(outcome.label)));
                 }
             }
             Err(err) => {
@@ -617,7 +626,7 @@ impl DmStudioApp {
                 if let Some(msg) = custom_info {
                     self.set_info(msg);
                 } else {
-                    self.set_info(format!("{}.", outcome.label));
+                    self.set_info(format!("{}.", tr(outcome.label)));
                 }
             }
             Err(err) => {
@@ -659,7 +668,7 @@ impl DmStudioApp {
         } else {
             let title = tab.display_title();
             self.remove_tab_by_id(tab_id);
-            self.set_info(format!("Tab \"{title}\" ditutup."));
+            self.set_info(format!("Tab \"{title}\" {}", tr("msg.doc.tab_closed")));
         }
     }
 
@@ -778,7 +787,10 @@ impl DmStudioApp {
                 match pending {
                     PendingCloseConfirm::CloseTab { tab_id } => {
                         self.remove_tab_by_id(tab_id);
-                        self.set_info(format!("Tab \"{doc_name}\" ditutup tanpa menyimpan."));
+                        self.set_info(format!(
+                            "Tab \"{doc_name}\" {}",
+                            tr("msg.doc.tab_closed_unsaved")
+                        ));
                     }
                     PendingCloseConfirm::QuitAppTab { tab_id } => {
                         self.remove_tab_by_id(tab_id);
@@ -826,11 +838,11 @@ impl DmStudioApp {
             .position(|t| t.current_project_path.as_ref() == Some(&path))
         {
             self.switch_to_tab(existing_idx);
-            self.set_info(format!("Proyek sudah terbuka: {}", path.display()));
+            self.set_info(format!("{} {}", tr("msg.doc.already_open"), path.display()));
             return;
         }
         if self.project_io.is_busy() {
-            self.set_info("Proses proyek lain masih berjalan, mohon tunggu.");
+            self.set_info(tr("msg.doc.io_busy"));
             return;
         }
         self.cancel_all_editing_modes();
@@ -838,7 +850,7 @@ impl DmStudioApp {
         self.project_io.spawn_load(path, move || {
             ctx_clone.request_repaint();
         });
-        self.set_info("Membuka proyek di tab baru...");
+        self.set_info(tr("msg.doc.opening"));
     }
 
     fn trigger_save_active_tab(&mut self, save_as: bool, ctx: &egui::Context) {
@@ -849,7 +861,7 @@ impl DmStudioApp {
 
     fn trigger_save_tab(&mut self, tab_id: u64, save_as: bool, ctx: &egui::Context) {
         if self.project_io.is_busy() {
-            self.set_info("Proses simpan proyek masih berjalan.");
+            self.set_info(tr("msg.doc.io_busy"));
             return;
         }
         let Some(idx) = self.tab_index_by_id(tab_id) else {
@@ -900,7 +912,7 @@ impl DmStudioApp {
         self.project_io.spawn_save(doc_clone, path, move || {
             ctx_clone.request_repaint();
         });
-        self.set_info("Menyimpan proyek...");
+        self.set_info(tr("msg.doc.saving"));
     }
 
     fn update_window_title(&mut self, ctx: &egui::Context) {
@@ -925,9 +937,7 @@ impl DmStudioApp {
             return;
         };
         if tab.document.layers.is_empty() {
-            self.set_info(
-                "Tambahkan minimal 1 foto terlebih dahulu sebelum menggunakan Susun Otomatis.",
-            );
+            self.set_info(tr("msg.doc.need_photo_layout"));
             return;
         }
         let primary = tab.primary_selected_layer();
@@ -938,7 +948,7 @@ impl DmStudioApp {
 
     fn open_placeholder_dialog(&mut self) {
         let Some(doc_snapshot) = self.active_tab_ref().map(|t| t.document.clone()) else {
-            self.set_info("Buat atau buka dokumen terlebih dahulu (Ctrl+N).");
+            self.set_info(tr("msg.doc.need_first"));
             return;
         };
         self.cancel_all_editing_modes();
@@ -950,7 +960,7 @@ impl DmStudioApp {
             return;
         };
         if self.pdf_exporter.is_busy() {
-            self.set_info("Ekspor PDF masih berjalan, mohon tunggu selesai.");
+            self.set_info(tr("msg.doc.pdf_busy"));
             return;
         }
         self.cancel_all_editing_modes();
@@ -1003,7 +1013,7 @@ impl DmStudioApp {
 
     fn trigger_print_via_pdf(&mut self, include_cut_marks: bool, ctx: &egui::Context) {
         if self.pdf_exporter.is_busy() {
-            self.set_info("Proses ekspor/cetak masih berjalan, mohon tunggu selesai.");
+            self.set_info(tr("msg.doc.print_busy"));
             return;
         }
         let Some(doc_clone) = self.active_tab_ref().map(|t| t.document.clone()) else {
@@ -1022,7 +1032,7 @@ impl DmStudioApp {
             .spawn_export(doc_clone, temp_pdf, options, move || {
                 ctx_clone.request_repaint();
             });
-        self.set_info("Menyiapkan PDF resolusi penuh untuk cetak...");
+        self.set_info(tr("msg.doc.prep_print_pdf"));
     }
 
     fn toggle_cut_marks(&mut self) {
@@ -1055,23 +1065,28 @@ impl DmStudioApp {
     // =========================================================================
 
     fn open_import_photo_dialog(&mut self, ctx: &egui::Context) {
-        self.open_photo_picker_with_target(None, ctx);
+        self.open_photo_picker_with_target(None, false, ctx);
     }
 
     fn open_fill_placeholder_dialog(&mut self, placeholder_id: LayerId, ctx: &egui::Context) {
-        self.open_photo_picker_with_target(Some(placeholder_id), ctx);
+        self.open_photo_picker_with_target(Some(placeholder_id), false, ctx);
+    }
+
+    fn open_import_assets_dialog(&mut self, ctx: &egui::Context) {
+        self.open_photo_picker_with_target(None, true, ctx);
     }
 
     fn open_photo_picker_with_target(
         &mut self,
         fill_placeholder_id: Option<LayerId>,
+        register_assets_only: bool,
         ctx: &egui::Context,
     ) {
         if self.file_dialog_open {
             return;
         }
         let Some(tab_id) = self.active_tab_ref().map(|t| t.id) else {
-            self.set_info("Buat atau buka dokumen terlebih dahulu (Ctrl+N).");
+            self.set_info(tr("msg.doc.need_first"));
             return;
         };
         self.file_dialog_open = true;
@@ -1080,6 +1095,7 @@ impl DmStudioApp {
         let target = LoaderTarget {
             tab_id,
             fill_placeholder_id,
+            register_assets_only,
         };
 
         thread::spawn(move || {
@@ -1090,6 +1106,12 @@ impl DmStudioApp {
                     .pick_file()
                     .into_iter()
                     .collect()
+            } else if register_assets_only {
+                rfd::FileDialog::new()
+                    .set_title("Impor Foto ke Panel Foto & Aset")
+                    .add_filter("Gambar Foto", SUPPORTED_IMAGE_EXTENSIONS)
+                    .pick_files()
+                    .unwrap_or_default()
             } else {
                 rfd::FileDialog::new()
                     .set_title("Impor Foto ke Kanvas")
@@ -1115,7 +1137,7 @@ impl DmStudioApp {
             };
             (t.id, ph)
         }) else {
-            self.set_info("Buat dokumen baru (Ctrl+N) terlebih dahulu sebelum menempel foto.");
+            self.set_info(tr("msg.doc.need_paste"));
             return;
         };
         self.cancel_all_editing_modes();
@@ -1145,6 +1167,7 @@ impl DmStudioApp {
         let target = LoaderTarget {
             tab_id,
             fill_placeholder_id: selected_placeholder,
+            register_assets_only: false,
         };
 
         match read_clipboard_images() {
@@ -1155,7 +1178,7 @@ impl DmStudioApp {
                 self.loader.spawn_load_files(paths, None, move || {
                     ctx_clone.request_repaint();
                 });
-                self.set_info(format!("Memuat {count} file foto dari clipboard..."));
+                self.set_info(format!("{count} {}", tr("msg.doc.loading_clip_files")));
             }
             Ok(ClipboardImageContent::BitmapRgba {
                 width,
@@ -1167,14 +1190,14 @@ impl DmStudioApp {
                     t.paste_counter += 1;
                     n
                 });
-                let name = format!("Tempelan {paste_num}");
+                let name = format!("{} {paste_num}", tr("layer.default.pasted"));
                 let ctx_clone = ctx.clone();
                 self.loader_targets.push_back(target);
                 self.loader
                     .spawn_load_clipboard_rgba(width, height, bytes, name, move || {
                         ctx_clone.request_repaint();
                     });
-                self.set_info("Memproses gambar dari clipboard...");
+                self.set_info(tr("msg.doc.processing_clip"));
             }
             Ok(ClipboardImageContent::EmptyOrNotImage) => {
                 self.set_error(
@@ -1192,7 +1215,7 @@ impl DmStudioApp {
             return;
         };
         if tab.selected_layers.is_empty() {
-            self.set_info("Pilih layer terlebih dahulu.");
+            self.set_info(tr("msg.layer.select_first"));
             return;
         }
 
@@ -1226,17 +1249,15 @@ impl DmStudioApp {
         if cut {
             self.cancel_all_editing_modes();
             let msg = if count > 1 {
-                format!("{count} layer dipotong. Tekan Ctrl+V untuk menempel kembali.")
+                format!("{count} {}", tr("msg.layer.cut_many"))
             } else {
-                "Layer dipotong. Tekan Ctrl+V untuk menempel kembali.".to_owned()
+                tr("msg.layer.cut_one")
             };
             self.execute_command(DocumentCommand::RemoveLayers { layer_ids }, Some(msg));
         } else if count > 1 {
-            self.set_info(format!(
-                "{count} layer disalin. Tekan Ctrl+V untuk menempel (bisa di tab lain)."
-            ));
+            self.set_info(format!("{count} {}", tr("msg.layer.copied_many")));
         } else {
-            self.set_info("Layer disalin. Tekan Ctrl+V untuk menempel (bisa di tab lain).");
+            self.set_info(tr("msg.layer.copied_one"));
         }
     }
 
@@ -1256,9 +1277,9 @@ impl DmStudioApp {
         tab.selected_layers = ids;
         self.active_tool = Tool::Move;
         if count > 0 {
-            self.set_info(format!("{count} layer aktif dipilih."));
+            self.set_info(format!("{count} {}", tr("msg.layer.selected_all")));
         } else {
-            self.set_info("Tidak ada layer aktif (terlihat & tidak terkunci) untuk dipilih.");
+            self.set_info(tr("msg.layer.no_active"));
         }
     }
 
@@ -1266,7 +1287,7 @@ impl DmStudioApp {
         if let Some(tab) = self.active_tab_mut() {
             tab.selected_layers.clear();
         }
-        self.set_info("Pilihan layer dilepas.");
+        self.set_info(tr("msg.layer.deselected"));
     }
 
     fn duplicate_selected_layers(&mut self) {
@@ -1275,15 +1296,15 @@ impl DmStudioApp {
             .map(|t| t.selected_layers.clone())
             .filter(|v| !v.is_empty())
         else {
-            self.set_info("Pilih layer terlebih dahulu untuk diduplikasi.");
+            self.set_info(tr("msg.layer.select_dup"));
             return;
         };
         let count = layer_ids.len();
         self.cancel_all_editing_modes();
         let msg = if count > 1 {
-            format!("{count} layer berhasil diduplikasi.")
+            format!("{count} {}", tr("msg.layer.dup_many"))
         } else {
-            "Layer berhasil diduplikasi.".to_owned()
+            tr("msg.layer.dup_one")
         };
         self.execute_command(DocumentCommand::DuplicateLayers { layer_ids }, Some(msg));
     }
@@ -1299,9 +1320,9 @@ impl DmStudioApp {
         let count = layer_ids.len();
         self.cancel_all_editing_modes();
         let msg = if count > 1 {
-            format!("{count} layer dihapus.")
+            format!("{count} {}", tr("msg.layer.del_many"))
         } else {
-            "Layer dihapus.".to_owned()
+            tr("msg.layer.del_one")
         };
         self.execute_command(DocumentCommand::RemoveLayers { layer_ids }, Some(msg));
     }
@@ -1312,7 +1333,7 @@ impl DmStudioApp {
             .map(|t| t.selected_layers.clone())
             .filter(|v| !v.is_empty())
         else {
-            self.set_info("Pilih layer terlebih dahulu untuk diputar.");
+            self.set_info(tr("msg.layer.select_rotate"));
             return;
         };
         self.cancel_all_editing_modes();
@@ -1331,7 +1352,7 @@ impl DmStudioApp {
             .map(|t| t.selected_layers.clone())
             .filter(|v| !v.is_empty())
         else {
-            self.set_info("Pilih layer terlebih dahulu untuk dibalik.");
+            self.set_info(tr("msg.layer.select_flip"));
             return;
         };
         self.cancel_all_editing_modes();
@@ -1364,7 +1385,7 @@ impl DmStudioApp {
             return;
         };
         if items.is_empty() {
-            self.set_info("Pilih minimal 1 layer (tidak terkunci) untuk diratakan.");
+            self.set_info(tr("msg.layer.select_align"));
             return;
         }
         let placements = compute_alignment_placements(&items, printable_area, alignment);
@@ -1374,7 +1395,7 @@ impl DmStudioApp {
                 placements,
                 alignment,
             },
-            Some(format!("{} diterapkan.", alignment.label())),
+            Some(format!("{} {}", alignment.label(), tr("msg.layer.aligned"))),
         );
     }
 
@@ -1400,7 +1421,7 @@ impl DmStudioApp {
         };
         let (items, doc_w, doc_h) = items_and_doc;
         if items.is_empty() {
-            self.set_info("Pilih minimal 1 layer (tidak terkunci) untuk diposisikan ke tengah.");
+            self.set_info(tr("msg.layer.select_center"));
             return;
         }
         let mut min_x = f64::INFINITY;
@@ -1423,7 +1444,7 @@ impl DmStudioApp {
                 dx_mm,
                 dy_mm,
             },
-            Some("Layer diposisikan tepat di tengah kertas.".to_owned()),
+            Some(tr("msg.layer.centered")),
         );
     }
 
@@ -1439,17 +1460,29 @@ impl DmStudioApp {
             return;
         };
         if layer.locked {
-            self.set_error("Layer terkunci. Buka kunci terlebih dahulu untuk mengubah ukuran.");
+            self.set_error(tr("msg.ft.locked"));
             return;
         }
         let state = FreeTransformState::from_layer(layer);
-        tab.cancel_editing_modes();
+        let focus_rect_mm = (state.x_mm, state.y_mm, state.width_mm, state.height_mm);
+        let auto_focus = tab.canvas.auto_zoom_focus_on_edit;
+        if auto_focus && !tab.has_focus_editing_mode() {
+            tab.canvas.save_camera_for_focus();
+        }
+        tab.crop_session = None;
+        tab.color_session = None;
+        tab.text_session = None;
+        tab.canvas.cancel_active_drag();
+        tab.canvas.reset_context_bars();
+
         tab.selected_layers = vec![layer_id];
         tab.free_transform = Some(state);
+        if auto_focus {
+            tab.canvas
+                .animate_focus_on_rect_mm(&tab.document, focus_rect_mm);
+        }
         self.active_tool = Tool::Move;
-        self.set_info(
-            "Mode Ubah Ukuran Bebas: seret sudut/sisi atau ketik L/T di bar, Enter untuk terapkan.",
-        );
+        self.set_info(tr("msg.ft.hint"));
     }
 
     fn confirm_free_transform(&mut self) {
@@ -1459,6 +1492,7 @@ impl DmStudioApp {
         if let Some(tab) = self.active_tab_mut() {
             tab.canvas.cancel_active_drag();
             tab.canvas.reset_context_bars();
+            tab.canvas.restore_saved_camera_smooth();
         }
         self.execute_command(
             DocumentCommand::TransformLayer {
@@ -1469,8 +1503,10 @@ impl DmStudioApp {
                 height_mm: ft.height_mm,
             },
             Some(format!(
-                "Ukuran layer diterapkan ({:.1} × {:.1} mm).",
-                ft.width_mm, ft.height_mm
+                "{} ({:.1} × {:.1} mm).",
+                tr("msg.ft.applied"),
+                ft.width_mm,
+                ft.height_mm
             )),
         );
     }
@@ -1481,7 +1517,8 @@ impl DmStudioApp {
         {
             tab.canvas.cancel_active_drag();
             tab.canvas.reset_context_bars();
-            self.set_info("Ubah ukuran bebas dibatalkan.");
+            tab.canvas.restore_saved_camera_smooth();
+            self.set_info(tr("msg.ft.cancelled"));
         }
     }
 
@@ -1504,20 +1541,18 @@ impl DmStudioApp {
             });
 
         let Some(layer_id) = layer_id else {
-            self.set_info(
-                "Pilih atau tambahkan layer foto terlebih dahulu untuk menggunakan Crop.",
-            );
+            self.set_info(tr("msg.crop.need_photo"));
             return;
         };
         let Some(layer) = tab.document.layer_by_id(layer_id) else {
             return;
         };
         if !layer.is_image() {
-            self.set_info("Crop hanya berlaku untuk layer foto.");
+            self.set_info(tr("msg.crop.photo_only"));
             return;
         }
         if layer.locked {
-            self.set_error("Layer terkunci. Buka kunci terlebih dahulu untuk memotong foto.");
+            self.set_error(tr("msg.crop.locked"));
             return;
         }
         let (orig_w, orig_h) = layer
@@ -1528,13 +1563,26 @@ impl DmStudioApp {
             });
 
         let session = CropSessionState::from_layer(layer, orig_w, orig_h);
-        tab.cancel_editing_modes();
+        let focus_rect_mm = session.full_rect_mm;
+        let auto_focus = tab.canvas.auto_zoom_focus_on_edit;
+        if auto_focus && !tab.has_focus_editing_mode() {
+            tab.canvas.save_camera_for_focus();
+        }
+        // Tutup mode edit lain tanpa memulihkan kamera crop yang baru saja disimpan
+        tab.free_transform = None;
+        tab.color_session = None;
+        tab.text_session = None;
+        tab.canvas.cancel_active_drag();
+        tab.canvas.reset_context_bars();
+
         tab.selected_layers = vec![layer_id];
         tab.crop_session = Some(session);
+        if auto_focus {
+            tab.canvas
+                .animate_focus_on_rect_mm(&tab.document, focus_rect_mm);
+        }
         self.active_tool = Tool::Crop;
-        self.set_info(
-            "Mode Crop aktif: pilih preset di bar atas atau ketik L/T, lalu tekan Enter.",
-        );
+        self.set_info(tr("msg.crop.hint"));
     }
 
     fn confirm_crop(&mut self) {
@@ -1544,6 +1592,7 @@ impl DmStudioApp {
         if let Some(tab) = self.active_tab_mut() {
             tab.canvas.cancel_active_drag();
             tab.canvas.reset_context_bars();
+            tab.canvas.restore_saved_camera_smooth();
         }
         let (x_mm, y_mm, width_mm, height_mm) = cs.computed_result_rect_mm();
         let preset_name = cs.active_label();
@@ -1557,7 +1606,9 @@ impl DmStudioApp {
                 height_mm,
             },
             Some(format!(
-                "Crop ({preset_name}) diterapkan: {width_mm:.1} × {height_mm:.1} mm."
+                "{} ({preset_name}) {}: {width_mm:.1} × {height_mm:.1} mm.",
+                tr("opt.crop"),
+                tr("msg.crop.applied")
             )),
         );
         self.active_tool = Tool::Move;
@@ -1569,8 +1620,9 @@ impl DmStudioApp {
         {
             tab.canvas.cancel_active_drag();
             tab.canvas.reset_context_bars();
+            tab.canvas.restore_saved_camera_smooth();
             self.active_tool = Tool::Move;
-            self.set_info("Crop dibatalkan.");
+            self.set_info(tr("msg.crop.cancelled"));
         }
     }
 
@@ -1585,7 +1637,7 @@ impl DmStudioApp {
             return;
         }
         if layer.locked {
-            self.set_error("Layer terkunci. Buka kunci terlebih dahulu untuk reset crop.");
+            self.set_error(tr("msg.crop.reset_locked"));
             return;
         }
         let (orig_w, orig_h) = layer
@@ -1605,9 +1657,12 @@ impl DmStudioApp {
             orig_h,
         );
 
-        tab.crop_session = None;
+        let was_cropping = tab.crop_session.take().is_some();
         tab.canvas.cancel_active_drag();
         tab.canvas.reset_context_bars();
+        if was_cropping {
+            tab.canvas.restore_saved_camera_smooth();
+        }
         self.active_tool = Tool::Move;
         self.execute_command(
             DocumentCommand::ResetLayerCrop {
@@ -1617,7 +1672,7 @@ impl DmStudioApp {
                 width_mm,
                 height_mm,
             },
-            Some("Foto dikembalikan utuh tanpa crop.".to_owned()),
+            Some(tr("msg.crop.reset_done")),
         );
     }
 
@@ -1640,42 +1695,59 @@ impl DmStudioApp {
             });
 
         let Some(layer_id) = layer_id else {
-            self.set_info("Pilih atau tambahkan layer foto terlebih dahulu untuk mengatur warna.");
+            self.set_info(tr("msg.color.need_photo"));
             return;
         };
         let Some(layer) = tab.document.layer_by_id(layer_id) else {
             return;
         };
         if !layer.is_image() {
-            self.set_info("Kecerahan & Warna hanya berlaku untuk layer foto.");
+            self.set_info(tr("msg.color.photo_only"));
             return;
         }
         if layer.locked {
-            self.set_error("Layer terkunci. Buka kunci terlebih dahulu untuk mengubah warna.");
+            self.set_error(tr("msg.color.locked"));
             return;
         }
 
         let initial_color = layer.color;
-        tab.cancel_editing_modes();
+        let focus_rect_mm = (layer.x_mm, layer.y_mm, layer.width_mm, layer.height_mm);
+        let auto_focus = tab.canvas.auto_zoom_focus_on_edit;
+        if auto_focus && !tab.has_focus_editing_mode() {
+            tab.canvas.save_camera_for_focus();
+        }
+        tab.free_transform = None;
+        tab.crop_session = None;
+        tab.text_session = None;
+        tab.canvas.cancel_active_drag();
+        tab.canvas.reset_context_bars();
+
         tab.selected_layers = vec![layer_id];
         tab.color_session = Some(ColorSessionState {
             layer_id,
             adjustments: initial_color,
         });
+        if auto_focus {
+            tab.canvas
+                .animate_focus_on_rect_mm(&tab.document, focus_rect_mm);
+        }
         self.active_tool = Tool::Brightness;
-        self.set_info("Atur Kecerahan, Kontras, dan Saturasi di bar atas, lalu tekan Enter.");
+        self.set_info(tr("msg.color.hint"));
     }
 
     fn confirm_color_adjust(&mut self) {
         let Some(cs) = self.active_tab_mut().and_then(|t| t.color_session.take()) else {
             return;
         };
+        if let Some(tab) = self.active_tab_mut() {
+            tab.canvas.restore_saved_camera_smooth();
+        }
         self.execute_command(
             DocumentCommand::SetLayerColorAdjustments {
                 layer_id: cs.layer_id,
                 color: cs.adjustments,
             },
-            Some("Penyesuaian Kecerahan & Warna diterapkan.".to_owned()),
+            Some(tr("msg.color.applied")),
         );
         self.active_tool = Tool::Move;
     }
@@ -1684,14 +1756,17 @@ impl DmStudioApp {
         if let Some(tab) = self.active_tab_mut()
             && tab.color_session.take().is_some()
         {
+            tab.canvas.restore_saved_camera_smooth();
             self.active_tool = Tool::Move;
-            self.set_info("Penyesuaian Kecerahan & Warna dibatalkan.");
+            self.set_info(tr("msg.color.cancelled"));
         }
     }
 
     fn reset_layer_color(&mut self, layer_id: LayerId) {
-        if let Some(tab) = self.active_tab_mut() {
-            tab.color_session = None;
+        if let Some(tab) = self.active_tab_mut()
+            && tab.color_session.take().is_some()
+        {
+            tab.canvas.restore_saved_camera_smooth();
         }
         self.active_tool = Tool::Move;
         self.execute_command(
@@ -1699,7 +1774,7 @@ impl DmStudioApp {
                 layer_id,
                 color: ColorAdjustments::neutral(),
             },
-            Some("Warna foto dikembalikan ke asli.".to_owned()),
+            Some(tr("msg.color.reset_done")),
         );
     }
 
@@ -1715,7 +1790,7 @@ impl DmStudioApp {
             (y_mm - est_h / 2.0).clamp(0.0, (tab.document.height_mm() - est_h).max(0.0));
         tab.text_session = Some(TextSessionState::new_at(clamped_x, clamped_y, &style));
         self.active_tool = Tool::Text;
-        self.set_info("Ketik teks lalu tekan Ctrl+Enter untuk menerapkan, atau Esc untuk batal.");
+        self.set_info(tr("msg.text.hint_new"));
     }
 
     fn start_edit_text_layer(&mut self, layer_id: LayerId) {
@@ -1729,14 +1804,14 @@ impl DmStudioApp {
             return;
         };
         if layer.locked {
-            self.set_error("Layer teks terkunci. Buka kunci terlebih dahulu untuk mengedit.");
+            self.set_error(tr("msg.text.locked"));
             return;
         }
         tab.cancel_editing_modes();
         tab.selected_layers = vec![layer_id];
         tab.text_session = Some(TextSessionState::edit_layer(&layer, &text_data));
         self.active_tool = Tool::Text;
-        self.set_info("Edit teks lalu tekan Ctrl+Enter untuk menerapkan, atau Esc untuk batal.");
+        self.set_info(tr("msg.text.hint_edit"));
     }
 
     fn confirm_text_edit(&mut self) {
@@ -1748,7 +1823,7 @@ impl DmStudioApp {
         }
         if ts.data.content.trim().is_empty() {
             self.active_tool = Tool::Move;
-            self.set_info("Teks kosong tidak ditambahkan.");
+            self.set_info(tr("msg.text.empty"));
             return;
         }
 
@@ -1761,7 +1836,7 @@ impl DmStudioApp {
                     width_mm,
                     height_mm,
                 },
-                Some("Layer teks diperbarui.".to_owned()),
+                Some(tr("msg.text.updated")),
             );
         } else {
             self.execute_command(
@@ -1772,7 +1847,7 @@ impl DmStudioApp {
                     width_mm,
                     height_mm,
                 },
-                Some("Layer teks baru ditambahkan.".to_owned()),
+                Some(tr("msg.text.added")),
             );
         }
         self.active_tool = Tool::Move;
@@ -1784,7 +1859,7 @@ impl DmStudioApp {
         {
             tab.canvas.reset_context_bars();
             self.active_tool = Tool::Move;
-            self.set_info("Edit teks dibatalkan.");
+            self.set_info(tr("msg.text.cancelled"));
         }
     }
 
@@ -1802,7 +1877,7 @@ impl DmStudioApp {
                 self.loader.spawn_load_files(paths, None, move || {
                     ctx_clone.request_repaint();
                 });
-                self.set_info(format!("Memuat {count} foto..."));
+                self.set_info(format!("{count} {}", tr("msg.doc.loading_photos")));
             }
         }
 
@@ -1817,7 +1892,7 @@ impl DmStudioApp {
                     .spawn_export(doc_clone, path, options, move || {
                         ctx_clone.request_repaint();
                     });
-                self.set_info("Mengekspor PDF resolusi penuh...");
+                self.set_info(tr("msg.doc.exporting_pdf"));
             }
         }
 
@@ -1852,7 +1927,11 @@ impl DmStudioApp {
                             self.recent_store.record_path(&path);
                             self.recent_store.save_default();
                             self.welcome_screen.invalidate_thumbnail(&path);
-                            self.set_info(format!("Proyek disimpan: {}", path.display()));
+                            self.set_info(format!(
+                                "{} {}",
+                                tr("panel.status.project_saved"),
+                                path.display()
+                            ));
                             if let Some(pending) = self.after_save_close.take() {
                                 match pending {
                                     PendingCloseConfirm::CloseTab { tab_id } => {
@@ -1892,10 +1971,15 @@ impl DmStudioApp {
                         self.welcome_screen.invalidate_thumbnail(&path);
 
                         if loaded.warnings.is_empty() {
-                            self.set_info(format!("Proyek dibuka: {}", path.display()));
+                            self.set_info(format!(
+                                "{} {}",
+                                tr("panel.status.project_opened"),
+                                path.display()
+                            ));
                         } else {
                             self.set_error(format!(
-                                "Proyek dibuka dengan {} peringatan: {}",
+                                "{} ({}) {}",
+                                tr("panel.status.project_opened_warn"),
                                 loaded.warnings.len(),
                                 loaded.warnings[0]
                             ));
@@ -1958,6 +2042,7 @@ impl DmStudioApp {
                 self.active_tab_ref().map(|t| LoaderTarget {
                     tab_id: t.id,
                     fill_placeholder_id: None,
+                    register_assets_only: false,
                 })
             });
             let Some(target) = target else {
@@ -1969,6 +2054,23 @@ impl DmStudioApp {
             if loaded_count > 0 {
                 if let Some(tab) = self.tab_by_id_mut(tab_id) {
                     tab.cancel_editing_modes();
+                }
+
+                if target.register_assets_only {
+                    let info_msg = if batch.errors.is_empty() {
+                        format!("{loaded_count} foto masuk ke Panel Foto & Aset.")
+                    } else {
+                        format!(
+                            "{loaded_count} foto masuk ke Panel Foto & Aset, {} file bukan format foto yang didukung.",
+                            batch.errors.len()
+                        )
+                    };
+                    self.execute_command_on_tab(
+                        tab_id,
+                        DocumentCommand::RegisterImageAssets { items: batch.items },
+                        Some(info_msg),
+                    );
+                    continue;
                 }
 
                 if let Some(first_slot_id) = target.fill_placeholder_id {
@@ -2076,7 +2178,7 @@ impl DmStudioApp {
             .map(|f| f.path().to_path_buf())
             .collect();
         if paths.is_empty() {
-            self.set_error("File yang dijatuhkan tidak memiliki lokasi file yang dapat dibaca.");
+            self.set_error(tr("msg.doc.drop_unreadable"));
             return;
         }
 
@@ -2101,10 +2203,27 @@ impl DmStudioApp {
             return;
         };
         let tab_id = tab.id;
+        let cursor_vp =
+            os_cursor_in_viewport(ctx).or_else(|| ctx.input(|i| i.pointer.latest_pos()));
+        let photo_panel_open = {
+            let st = self.workspace.state(PanelId::PhotoAssets);
+            st.visible && !st.collapsed
+        };
+        let dropped_on_assets_panel = photo_panel_open
+            && cursor_vp.is_some_and(|p| {
+                self.photo_assets_panel
+                    .last_panel_rect
+                    .is_some_and(|r| r.contains(p))
+            });
+
         // Baca posisi kursor OS tepat saat file dilepas (karena Windows OLE drag menahan WM_MOUSEMOVE)
-        let drop_mm = os_cursor_in_viewport(ctx)
-            .and_then(|pos| tab.canvas.screen_pos_to_paper_mm(pos))
-            .or(tab.canvas.cursor_mm);
+        let drop_mm = if dropped_on_assets_panel {
+            None
+        } else {
+            cursor_vp
+                .and_then(|pos| tab.canvas.screen_pos_to_paper_mm(pos))
+                .or(tab.canvas.cursor_mm)
+        };
         let fill_placeholder_id =
             drop_mm.and_then(|(mx, my)| tab.document.hit_test_placeholder(mx, my));
         let count = paths.len();
@@ -2112,14 +2231,17 @@ impl DmStudioApp {
         self.loader_targets.push_back(LoaderTarget {
             tab_id,
             fill_placeholder_id,
+            register_assets_only: dropped_on_assets_panel,
         });
         self.loader.spawn_load_files(paths, drop_mm, move || {
             ctx_clone.request_repaint();
         });
-        if fill_placeholder_id.is_some() {
-            self.set_info("Memuat foto ke dalam slot Placeholder...");
+        if dropped_on_assets_panel {
+            self.set_info(format!("{count} {}", tr("msg.doc.loading_assets")));
+        } else if fill_placeholder_id.is_some() {
+            self.set_info(tr("msg.doc.loading_placeholder"));
         } else {
-            self.set_info(format!("Memuat {count} foto dari drag & drop..."));
+            self.set_info(format!("{count} {}", tr("msg.doc.loading_drop")));
         }
     }
 
@@ -2154,8 +2276,8 @@ impl DmStudioApp {
                     }
                     lbl
                 });
-                if let Some(label) = undo_label {
-                    self.set_info(format!("Undo: {label}."));
+                if let Some(label_key) = undo_label {
+                    self.set_info(format!("{}: {}.", tr("msg.undo"), tr(label_key)));
                 }
             }
             ShortcutAction::Redo => {
@@ -2173,8 +2295,8 @@ impl DmStudioApp {
                     }
                     lbl
                 });
-                if let Some(label) = redo_label {
-                    self.set_info(format!("Redo: {label}."));
+                if let Some(label_key) = redo_label {
+                    self.set_info(format!("{}: {}.", tr("msg.redo"), tr(label_key)));
                 }
             }
             ShortcutAction::Copy => self.copy_selected_layers(false),
@@ -2193,7 +2315,7 @@ impl DmStudioApp {
                 {
                     self.start_free_transform(id);
                 } else {
-                    self.set_info("Pilih layer terlebih dahulu sebelum menekan Ctrl+T.");
+                    self.set_info(tr("msg.ft.select_first"));
                 }
             }
             ShortcutAction::RotateCw90 => self.rotate_selected_layers(1),
@@ -2216,7 +2338,7 @@ impl DmStudioApp {
                     }
                     self.execute_command(
                         DocumentCommand::RemoveGuide { guide_id },
-                        Some("Guideline dihapus.".to_owned()),
+                        Some(tr("msg.guide.removed")),
                     );
                 } else {
                     self.delete_selected_layers();
@@ -2292,9 +2414,7 @@ impl DmStudioApp {
                 }
                 self.cancel_all_editing_modes();
                 self.active_tool = Tool::Text;
-                self.set_info(
-                    "Alat Teks aktif: klik di atas kertas atau klik 'Tambah Teks di Tengah' di bar atas.",
-                );
+                self.set_info(tr("msg.text.tool_hint"));
             }
             ShortcutAction::ToolZoom => {
                 self.active_tool = Tool::Zoom;
@@ -2321,7 +2441,7 @@ impl DmStudioApp {
             }
             ShortcutAction::ResetWorkspace => {
                 self.workspace.reset_default();
-                self.set_info("Tata letak panel dikembalikan ke bawaan.");
+                self.set_info(tr("msg.workspace.reset"));
             }
             ShortcutAction::GlobalSearch => {
                 self.search_box.request_focus();
@@ -2349,9 +2469,9 @@ impl DmStudioApp {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.canvas.show_rulers = !tab.canvas.show_rulers;
                     let msg = if tab.canvas.show_rulers {
-                        "Penggaris ditampilkan."
+                        tr("msg.rulers.shown")
                     } else {
-                        "Penggaris disembunyikan."
+                        tr("msg.rulers.hidden")
                     };
                     self.set_info(msg);
                 }
@@ -2360,9 +2480,9 @@ impl DmStudioApp {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.canvas.show_guides = !tab.canvas.show_guides;
                     let msg = if tab.canvas.show_guides {
-                        "Guideline ditampilkan."
+                        tr("msg.guide.shown")
                     } else {
-                        "Guideline disembunyikan."
+                        tr("msg.guide.hidden")
                     };
                     self.set_info(msg);
                 }
@@ -2374,9 +2494,9 @@ impl DmStudioApp {
                         tab.canvas.selected_guide = None;
                     }
                     let msg = if tab.canvas.lock_guides {
-                        "Guideline dikunci."
+                        tr("msg.guide.locked")
                     } else {
-                        "Kunci Guideline dibuka."
+                        tr("msg.guide.unlocked")
                     };
                     self.set_info(msg);
                 }
@@ -2435,8 +2555,9 @@ impl DmStudioApp {
                     self.recent_store.save_default();
                     self.welcome_screen.invalidate_thumbnail(&path);
                     self.set_error(format!(
-                        "File \"{}\" tidak ditemukan di disk — dihapus dari daftar terbaru.",
-                        path.display()
+                        "\"{}\" {}",
+                        path.display(),
+                        tr("msg.recent.missing")
                     ));
                 }
             }
@@ -2492,6 +2613,29 @@ impl DmStudioApp {
             PanelEvent::ConfirmColorAdjust => self.confirm_color_adjust(),
             PanelEvent::CancelColorAdjust => self.cancel_color_adjust(),
             PanelEvent::ResetLayerColor(id) => self.reset_layer_color(id),
+            PanelEvent::ToggleFocusActiveEdit => {
+                if let Some(tab) = self.active_tab_mut() {
+                    if tab.canvas.has_saved_focus_camera() {
+                        tab.canvas.restore_saved_camera_smooth();
+                    } else {
+                        let target_rect = if let Some(cs) = &tab.crop_session {
+                            Some(cs.full_rect_mm)
+                        } else if let Some(ft) = &tab.free_transform {
+                            Some((ft.x_mm, ft.y_mm, ft.width_mm, ft.height_mm))
+                        } else if let Some(color_s) = &tab.color_session {
+                            tab.document
+                                .layer_by_id(color_s.layer_id)
+                                .map(|l| (l.x_mm, l.y_mm, l.width_mm, l.height_mm))
+                        } else {
+                            None
+                        };
+                        if let Some(rect_mm) = target_rect {
+                            tab.canvas.save_camera_for_focus();
+                            tab.canvas.animate_focus_on_rect_mm(&tab.document, rect_mm);
+                        }
+                    }
+                }
+            }
             PanelEvent::CreateTextAtCenter => {
                 if let Some(tab) = self.active_tab_ref() {
                     let cx = tab.document.width_mm() / 2.0;
@@ -2649,7 +2793,7 @@ impl DmStudioApp {
                             width_mm: w,
                             height_mm: h,
                         },
-                        Some("Layer diposisikan tepat di tengah kertas.".to_owned()),
+                        Some(tr("msg.layer.centered")),
                     );
                 }
             }
@@ -2686,9 +2830,9 @@ impl DmStudioApp {
                 self.recent_store.show_welcome_on_startup = enabled;
                 self.recent_store.save_default();
                 self.set_info(if enabled {
-                    "Welcome Screen akan ditampilkan saat aplikasi dibuka."
+                    tr("msg.welcome.startup_on")
                 } else {
-                    "Welcome Screen dinonaktifkan saat awal buka (bisa dibuka kapan saja lewat ikon Rumah)."
+                    tr("msg.welcome.startup_off")
                 });
             }
             PanelEvent::OpenWelcomeTab(tab) => {
@@ -2735,7 +2879,7 @@ impl DmStudioApp {
                 }
                 self.execute_command(
                     DocumentCommand::ClearAllGuides,
-                    Some("Semua Guideline dihapus.".to_owned()),
+                    Some(tr("msg.guide.cleared")),
                 );
             }
             PanelEvent::OpenAboutDialog => {
@@ -2743,7 +2887,7 @@ impl DmStudioApp {
             }
             PanelEvent::ResetWorkspace => {
                 self.workspace.reset_default();
-                self.set_info("Tata letak panel dikembalikan ke bawaan.");
+                self.set_info(tr("msg.workspace.reset"));
             }
             PanelEvent::Quit => self.request_quit_app(ctx),
         }
@@ -2793,7 +2937,7 @@ impl DmStudioApp {
         }
     }
 
-    /// Judul dinamis untuk header kotak panel (misalnya `LAYER (8)`).
+    /// Judul dinamis untuk header kotak panel (misalnya `LAYER (8)` atau `FOTO & ASET (4)`).
     fn panel_dynamic_title(&self, panel_id: PanelId) -> Option<String> {
         if panel_id == PanelId::LayerBox
             && let Some(tab) = self.active_tab_ref()
@@ -2809,7 +2953,160 @@ impl DmStudioApp {
             }
             return Some(format!("{base} ({})", tab.document.layers.len()));
         }
+        if panel_id == PanelId::PhotoAssets
+            && let Some(tab) = self.active_tab_ref()
+        {
+            return Some(format!(
+                "{} ({})",
+                tr("panel.photo_assets"),
+                tab.document.assets.len()
+            ));
+        }
         None
+    }
+
+    fn handle_photo_assets_event(&mut self, event: PhotoAssetsEvent, ctx: &egui::Context) {
+        match event {
+            PhotoAssetsEvent::None => {}
+            PhotoAssetsEvent::ImportAssets => {
+                self.open_import_assets_dialog(ctx);
+            }
+            PhotoAssetsEvent::AutoFill {
+                asset_id,
+                rotation_quarter,
+                count,
+            } => {
+                let empty_before = self.active_tab_ref().map_or(0, |t| {
+                    t.document
+                        .layers
+                        .iter()
+                        .filter(|l| l.visible && !l.locked && l.is_placeholder())
+                        .count()
+                });
+                if empty_before == 0 {
+                    self.set_info(tr("panel.photo_assets.autofill_empty_tip"));
+                    return;
+                }
+                let actual_fill = empty_before.min(count);
+                let msg = if empty_before < count {
+                    format!("{actual_fill} {}", tr("msg.assets.autofill_partial"))
+                } else {
+                    format!("{actual_fill} {}", tr("msg.assets.autofill_done"))
+                };
+                self.cancel_all_editing_modes();
+                self.execute_command(
+                    DocumentCommand::AutoFillPlaceholdersWithAsset {
+                        asset_id,
+                        asset_rotation_quarter: rotation_quarter,
+                        count,
+                    },
+                    Some(msg),
+                );
+                self.active_tool = Tool::Move;
+            }
+            PhotoAssetsEvent::AddAsLayer {
+                asset_id,
+                rotation_quarter,
+            } => {
+                self.cancel_all_editing_modes();
+                self.execute_command(
+                    DocumentCommand::AddImageLayerFromAsset {
+                        asset_id,
+                        asset_rotation_quarter: rotation_quarter,
+                        anchor_center_mm: None,
+                    },
+                    Some(tr("msg.assets.added_layer")),
+                );
+                self.active_tool = Tool::Move;
+            }
+            PhotoAssetsEvent::RemoveAsset { asset_id } => {
+                if self.photo_assets_panel.selected_asset == Some(asset_id) {
+                    self.photo_assets_panel.selected_asset = None;
+                }
+                self.execute_command(
+                    DocumentCommand::RemoveUnusedAsset { asset_id },
+                    Some(tr("msg.assets.removed")),
+                );
+            }
+            PhotoAssetsEvent::SelectAsset { asset_id } => {
+                if let Some(tab) = self.active_tab_mut() {
+                    let matching_layers: Vec<LayerId> = tab
+                        .document
+                        .layers
+                        .iter()
+                        .filter(|l| l.image_asset_id() == Some(asset_id))
+                        .map(|l| l.id)
+                        .collect();
+                    let count = matching_layers.len();
+                    if count > 0 {
+                        tab.selected_layers = matching_layers;
+                        tab.selection_anchor = tab.selected_layers.first().copied();
+                        self.set_info(format!("{count} {}", tr("msg.assets.selected_used")));
+                    } else {
+                        self.set_info(tr("msg.assets.selected_unused"));
+                    }
+                }
+            }
+            PhotoAssetsEvent::DroppedOnCanvas {
+                asset_id,
+                rotation_quarter,
+                drop_pos,
+            } => {
+                let Some(tab) = self.active_tab_ref() else {
+                    return;
+                };
+                let Some((mx, my)) = tab.canvas.screen_pos_to_paper_mm(drop_pos) else {
+                    return;
+                };
+
+                // 1) Jika dilepas di atas Placeholder kosong -> isi otomatis (mengikuti rotasi slot!)
+                if let Some(slot_id) = tab.document.hit_test_placeholder(mx, my) {
+                    self.cancel_all_editing_modes();
+                    self.execute_command(
+                        DocumentCommand::FillPlaceholderWithAsset {
+                            target_layer_id: slot_id,
+                            asset_id,
+                            asset_rotation_quarter: rotation_quarter,
+                        },
+                        Some("Foto masuk pas ke slot Placeholder.".to_owned()),
+                    );
+                    self.active_tool = Tool::Move;
+                    return;
+                }
+
+                // 2) Jika dilepas di atas layer foto yang tidak terkunci -> ganti fotonya dengan menjaga rotasi & ukuran slot
+                if let Some(layer_id) = tab.document.hit_test_layer(mx, my)
+                    && tab
+                        .document
+                        .layer_by_id(layer_id)
+                        .is_some_and(|l| !l.locked && l.is_image())
+                {
+                    self.cancel_all_editing_modes();
+                    self.execute_command(
+                        DocumentCommand::FillPlaceholderWithAsset {
+                            target_layer_id: layer_id,
+                            asset_id,
+                            asset_rotation_quarter: rotation_quarter,
+                        },
+                        Some("Foto pada slot berhasil diganti.".to_owned()),
+                    );
+                    self.active_tool = Tool::Move;
+                    return;
+                }
+
+                // 3) Jika dilepas di area kertas kosong -> tambahkan sebagai layer baru di titik lepas
+                self.cancel_all_editing_modes();
+                self.execute_command(
+                    DocumentCommand::AddImageLayerFromAsset {
+                        asset_id,
+                        asset_rotation_quarter: rotation_quarter,
+                        anchor_center_mm: Some((mx, my)),
+                    },
+                    Some("Foto ditambahkan ke kanvas.".to_owned()),
+                );
+                self.active_tool = Tool::Move;
+            }
+        }
     }
 
     /// Merender isi satu kotak panel modular (`Toolbox`, `DocumentBox`, atau `LayerBox`).
@@ -2937,6 +3234,87 @@ impl DmStudioApp {
                 };
                 self.handle_panel_event(ev, ctx);
             }
+            PanelId::PhotoAssets => {
+                let empty_tex = HashMap::new();
+                let ev = if let Some(tab) = self.tabs.get(self.active_tab) {
+                    self.photo_assets_panel
+                        .show(ui, Some(&tab.document), &tab.textures)
+                } else {
+                    self.photo_assets_panel.show(ui, None, &empty_tex)
+                };
+                self.handle_photo_assets_event(ev, ctx);
+            }
+            PanelId::AutoLayout => {
+                let res = if let Some(tab) = self.tabs.get(self.active_tab) {
+                    self.auto_layout_dialog.show_panel_contents(
+                        ui,
+                        Some(&tab.document),
+                        tab.primary_selected_layer(),
+                    )
+                } else {
+                    self.auto_layout_dialog.show_panel_contents(ui, None, None)
+                };
+                self.apply_auto_layout_result(res);
+            }
+        }
+    }
+
+    fn apply_auto_layout_result(&mut self, result: AutoLayoutDialogResult) {
+        match result {
+            AutoLayoutDialogResult::None | AutoLayoutDialogResult::Cancelled => {}
+            AutoLayoutDialogResult::ApplyShelf {
+                placements,
+                overflow_count,
+                enable_cut_marks,
+            } => {
+                let count = placements.len();
+                let msg = if overflow_count > 0 {
+                    format!(
+                        "{count} layer disusun rapi; {overflow_count} layer tidak muat di kertas."
+                    )
+                } else {
+                    format!("{count} layer berhasil disusun otomatis.")
+                };
+                self.execute_command(
+                    DocumentCommand::ApplyShelfAutoLayout { placements },
+                    Some(msg),
+                );
+                self.sync_cut_marks_enabled(enable_cut_marks);
+            }
+            AutoLayoutDialogResult::ApplyGridRepeat {
+                source_layer_id,
+                positions_mm,
+                enable_cut_marks,
+            } => {
+                let count = positions_mm.len();
+                self.execute_command(
+                    DocumentCommand::ApplyGridRepeatLayer {
+                        source_layer_id,
+                        positions_mm,
+                    },
+                    Some(format!(
+                        "Foto diperbanyak dan disusun rapi menjadi {count} buah di kertas."
+                    )),
+                );
+                self.sync_cut_marks_enabled(enable_cut_marks);
+            }
+            AutoLayoutDialogResult::AppendGridCopies {
+                source_layer_id,
+                new_positions_mm,
+                enable_cut_marks,
+            } => {
+                let count = new_positions_mm.len();
+                self.execute_command(
+                    DocumentCommand::AppendGridCopies {
+                        source_layer_id,
+                        new_positions_mm,
+                    },
+                    Some(format!(
+                        "{count} foto duplikat ditambahkan rapi di area kosong tanpa menumpuk."
+                    )),
+                );
+                self.sync_cut_marks_enabled(enable_cut_marks);
+            }
         }
     }
 
@@ -2970,12 +3348,15 @@ impl DmStudioApp {
             let panel_origin = ui.cursor().min;
 
             let mut header_action = PanelHeaderAction::None;
+            let col_w = ui.available_width().max(40.0);
+            let inner_card_w = (col_w - 2.0).max(38.0);
             egui::Frame::NONE
                 .fill(theme::bg_card())
                 .stroke(Stroke::new(1.0, theme::border_subtle()))
                 .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
                 .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
+                    ui.set_width(inner_card_w);
+                    ui.set_max_width(inner_card_w);
                     header_action = show_panel_header(
                         ui,
                         panel_id,
@@ -3004,19 +3385,31 @@ impl DmStudioApp {
                                 PanelId::DocumentBox => (remaining_h - 14.0).clamp(80.0, 145.0),
                                 PanelId::Toolbox => (remaining_h - 14.0).clamp(60.0, 135.0),
                                 PanelId::LayerBox => ((remaining_h - 14.0) * 0.55).max(150.0),
+                                PanelId::PhotoAssets => ((remaining_h - 14.0) * 0.55).max(160.0),
+                                PanelId::AutoLayout => (remaining_h - 14.0).clamp(240.0, 320.0),
                             }
                         };
 
                         let pad_x = if toolbox_only { 3 } else { 7 };
+                        let body_w = (inner_card_w - f32::from(pad_x) * 2.0).max(32.0);
                         egui::Frame::NONE
                             .inner_margin(egui::Margin::symmetric(pad_x, 5))
                             .show(ui, |ui| {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(ui.available_width(), target_body_h),
-                                    egui::Layout::top_down(egui::Align::LEFT),
-                                    |ui| {
-                                        self.render_panel_body(ui, panel_id, temp_pan_active, ctx);
-                                    },
+                                let (body_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(body_w, target_body_h),
+                                    egui::Sense::hover(),
+                                );
+                                let mut body_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(body_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                                );
+                                body_ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+                                self.render_panel_body(
+                                    &mut body_ui,
+                                    panel_id,
+                                    temp_pan_active,
+                                    ctx,
                                 );
                             });
                     }
@@ -3235,6 +3628,7 @@ impl eframe::App for DmStudioApp {
         if current_tab_id != self.last_active_tab_id {
             self.last_active_tab_id = current_tab_id;
             self.transform_panel.reset_values();
+            self.photo_assets_panel.cancel_drag();
         }
 
         // Cegat penutupan jendela (tombol X) jika masih ada tab yang belum disimpan
@@ -3255,7 +3649,7 @@ impl eframe::App for DmStudioApp {
             || self.color_picker_dialog.open
             || self.about_dialog.open
             || self.export_pdf_dialog.open
-            || self.print_preview_dialog.open
+            || self.print_preview_dialog.is_open()
             || self.pending_close.is_some();
         let files_being_dragged = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
@@ -3363,8 +3757,10 @@ impl eframe::App for DmStudioApp {
             });
         self.handle_tab_bar_event(tab_bar_event, &ctx);
 
-        // 3) Bar Opsi Alat Modular (Smart Hybrid: tampil stabil saat di kanvas, sembunyi saat Welcome/kosong)
-        let show_options_bar = !self.show_welcome && !self.tabs.is_empty();
+        // 3) Bar Opsi Alat Modular (Smart Hybrid: tampil stabil saat di kanvas, sembunyi saat Welcome/kosong/Print Preview)
+        let full_print_preview =
+            self.print_preview_dialog.is_full_preview() && !self.tabs.is_empty();
+        let show_options_bar = !self.show_welcome && !self.tabs.is_empty() && !full_print_preview;
         let mut options_event = PanelEvent::None;
         if show_options_bar {
             egui::Panel::top("tool_options_bar")
@@ -3450,7 +3846,7 @@ impl eframe::App for DmStudioApp {
 
         // 5) Sisi Dock Kiri (Obsidian shell dengan kartu membulat seperti referensi)
         let left_panels = self.workspace.docked_panels(DockSide::Left);
-        if !left_panels.is_empty() {
+        if !full_print_preview && !left_panels.is_empty() {
             let toolbox_only = self.workspace.is_toolbox_only_side(DockSide::Left);
             let mut left_panel = egui::Panel::left("dock_left_panel").frame(
                 egui::Frame::side_top_panel(ui.style())
@@ -3487,7 +3883,7 @@ impl eframe::App for DmStudioApp {
         // 6) Sisi Kanan (Pro Docker Rail + Panel Kanan):
         // Otomatis tersembunyi saat awal buka / di Welcome Screen / belum ada kanvas,
         // dan langsung muncul kembali sesuai tata letak tersimpan pengguna saat kanvas aktif!
-        let canvas_active = !self.show_welcome && !self.tabs.is_empty();
+        let canvas_active = !self.show_welcome && !self.tabs.is_empty() && !full_print_preview;
         // Aturan baku: setiap kali panel Transformations ditutup (×), dilipat (»), pindah ke docker lain
         // di rail kanan (misal klik Color), atau keluar ke Welcome Screen -> langsung reset nilai ke 0 & Center!
         let tr_state = self.workspace.state(PanelId::Transformations);
@@ -3532,8 +3928,8 @@ impl eframe::App for DmStudioApp {
                 } else {
                     right_panel = right_panel
                         .resizable(true)
-                        .default_size(285.0)
-                        .min_size(220.0)
+                        .default_size(270.0)
+                        .min_size(210.0)
                         .max_size(400.0);
                 }
                 right_panel.show(ui, |ui| {
@@ -3548,15 +3944,30 @@ impl eframe::App for DmStudioApp {
             }
         }
 
-        // 7) Area Kanvas Tengah: Strip Tab Dokumen (gaya Photoshop di atas kanvas) + Welcome/Kanvas
+        // 7) Area Kanvas Tengah: Strip Tab Dokumen (gaya Photoshop di atas kanvas) + Welcome/Print Preview/Kanvas
         let mut canvas_event = CanvasEvent::None;
         let mut welcome_event = WelcomeEvent::None;
         let mut strip_tab_event = TabBarEvent::None;
+        let mut docked_print_result = PrintPreviewResult::None;
         let has_open_tabs = !self.tabs.is_empty();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+
+                // Mode Print Preview Layar Penuh Menempel (ditutup lewat tombol Tutup / Esc)
+                if full_print_preview {
+                    if let Some(tab) = self.tabs.get(self.active_tab) {
+                        docked_print_result = self.print_preview_dialog.show_full_preview(
+                            ui,
+                            &tab.document,
+                            &tab.textures,
+                            self.printer.is_printing(),
+                            self.printer.is_props_dialog_open(),
+                        );
+                    }
+                    return;
+                }
 
                 // Strip Tab Dokumen tepat di atas kanvas (hanya muncul jika ada dokumen terbuka)
                 if has_open_tabs {
@@ -3577,6 +3988,7 @@ impl eframe::App for DmStudioApp {
                         has_open_tabs,
                     );
                 } else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let asset_being_dragged = self.photo_assets_panel.is_dragging_active();
                     canvas_event = tab.canvas.show(
                         ui,
                         &tab.document,
@@ -3589,6 +4001,7 @@ impl eframe::App for DmStudioApp {
                         self.active_tool,
                         temp_pan_active,
                         files_being_dragged,
+                        asset_being_dragged,
                     );
                 } else {
                     let rect = ui.available_rect_before_wrap();
@@ -3639,37 +4052,45 @@ impl eframe::App for DmStudioApp {
                     self.recent_store.save_default();
                     self.welcome_screen.invalidate_thumbnail(&path);
                     self.set_error(format!(
-                        "File \"{}\" tidak ditemukan di disk — dihapus dari daftar terbaru.",
-                        path.display()
+                        "\"{}\" {}",
+                        path.display(),
+                        tr("msg.recent.missing")
                     ));
                 }
+            }
+            WelcomeEvent::RemoveRecentProject(path) => {
+                self.recent_store.remove_path(&path);
+                self.recent_store.save_default();
+                self.set_info(tr("msg.recent.removed"));
             }
             WelcomeEvent::ClearRecentList => {
                 self.recent_store.clear();
                 self.recent_store.save_default();
-                self.set_info("Daftar dokumen terbaru dibersihkan.");
+                self.set_info(tr("msg.recent.cleared"));
             }
             WelcomeEvent::CreateFromTemplate(tpl) => self.create_tab_from_template(tpl),
             WelcomeEvent::ToggleShowOnStartup(enabled) => {
                 self.recent_store.show_welcome_on_startup = enabled;
                 self.recent_store.save_default();
                 self.set_info(if enabled {
-                    "Welcome Screen akan ditampilkan saat aplikasi dibuka."
+                    tr("msg.welcome.startup_on")
                 } else {
-                    "Welcome Screen dinonaktifkan saat awal buka (bisa dibuka kapan saja lewat ikon Rumah)."
+                    tr("msg.welcome.startup_off")
                 });
             }
             WelcomeEvent::SetLanguage(lang) => self.switch_language(lang),
             WelcomeEvent::ResetWorkspace => {
                 self.workspace = WorkspaceLayout::default();
-                self.set_info("Tata letak ruang kerja dikembalikan ke standar.");
+                self.set_info(tr("msg.workspace.reset"));
             }
             WelcomeEvent::FocusCanvasWorkspace => {
                 self.workspace.state_mut(PanelId::ColorHistogram).collapsed = true;
                 self.workspace.state_mut(PanelId::Transformations).collapsed = true;
                 self.workspace.state_mut(PanelId::DocumentBox).collapsed = true;
                 self.workspace.state_mut(PanelId::LayerBox).collapsed = true;
-                self.set_info("Mode Fokus Kanvas aktif (panel kanan dilipat ke rail).");
+                self.workspace.state_mut(PanelId::PhotoAssets).collapsed = true;
+                self.workspace.state_mut(PanelId::AutoLayout).collapsed = true;
+                self.set_info(tr("msg.workspace.focus"));
             }
             WelcomeEvent::CloseWelcomeScreen => {
                 self.show_welcome = false;
@@ -3794,7 +4215,7 @@ impl eframe::App for DmStudioApp {
                 ContextMenuAction::AutoLayout => self.open_auto_layout_dialog(),
             },
             CanvasEvent::NotifyLockedLayer => {
-                self.set_error("Layer terkunci. Buka kunci di panel Layer untuk memindahkannya.");
+                self.set_error(tr("msg.layer.move_locked"));
             }
             CanvasEvent::AddGuide {
                 orientation,
@@ -3834,6 +4255,14 @@ impl eframe::App for DmStudioApp {
                     Some("Guideline dihapus.".to_owned()),
                 );
             }
+        }
+
+        // 7b) Proses pelepasan drag & gambar bayangan melayang Panel Foto & Aset
+        let asset_drag_ev = self.photo_assets_panel.poll_global_drag_release(&ctx);
+        self.handle_photo_assets_event(asset_drag_ev, &ctx);
+        if let Some(tab) = self.active_tab_ref() {
+            self.photo_assets_panel
+                .paint_dragging_ghost(&ctx, &tab.textures, Some(&tab.document));
         }
 
         // 8) Dialog Modal Dokumen Baru (buka di TAB BARU) / Pengaturan Dokumen (ubah tab aktif)
@@ -3881,7 +4310,7 @@ impl eframe::App for DmStudioApp {
                             }
                         }
                         if let Some(err) = create_err {
-                            self.set_error(format!("Pengaturan dokumen tidak valid: {err}"));
+                            self.set_error(format!("{} {err}", tr("msg.doc.invalid_settings")));
                         } else if let Some(idx) = first_created_idx {
                             self.active_tab = idx;
                             self.show_welcome = false;
@@ -3889,17 +4318,21 @@ impl eframe::App for DmStudioApp {
                             self.active_tool = Tool::Move;
                             if pages > 1 {
                                 self.set_info(format!(
-                                    "{pages} tab dokumen baru dibuat: {summary}."
+                                    "{pages} {} {summary}.",
+                                    tr("panel.status.new_docs_created")
                                 ));
                             } else {
-                                self.set_info(format!("Tab dokumen baru dibuat: {summary}."));
+                                self.set_info(format!(
+                                    "{} {summary}.",
+                                    tr("panel.status.new_doc_created")
+                                ));
                             }
                         }
                     }
                     DocumentDialogMode::EditCurrent => {
                         self.execute_command(
                             DocumentCommand::UpdateDocumentSettings(settings),
-                            Some(format!("Pengaturan dokumen diperbarui: {summary}.")),
+                            Some(format!("{} {summary}.", tr("msg.doc.updated_settings"))),
                         );
                         if let Some(tab) = self.active_tab_mut() {
                             tab.canvas.request_fit();
@@ -3916,62 +4349,7 @@ impl eframe::App for DmStudioApp {
         } else {
             AutoLayoutDialogResult::None
         };
-        match auto_layout_result {
-            AutoLayoutDialogResult::None | AutoLayoutDialogResult::Cancelled => {}
-            AutoLayoutDialogResult::ApplyShelf {
-                placements,
-                overflow_count,
-                enable_cut_marks,
-            } => {
-                let count = placements.len();
-                let msg = if overflow_count > 0 {
-                    format!(
-                        "{count} layer disusun rapi; {overflow_count} layer tidak muat di kertas."
-                    )
-                } else {
-                    format!("{count} layer berhasil disusun otomatis.")
-                };
-                self.execute_command(
-                    DocumentCommand::ApplyShelfAutoLayout { placements },
-                    Some(msg),
-                );
-                self.sync_cut_marks_enabled(enable_cut_marks);
-            }
-            AutoLayoutDialogResult::ApplyGridRepeat {
-                source_layer_id,
-                positions_mm,
-                enable_cut_marks,
-            } => {
-                let count = positions_mm.len();
-                self.execute_command(
-                    DocumentCommand::ApplyGridRepeatLayer {
-                        source_layer_id,
-                        positions_mm,
-                    },
-                    Some(format!(
-                        "Foto diperbanyak dan disusun rapi menjadi {count} buah di kertas."
-                    )),
-                );
-                self.sync_cut_marks_enabled(enable_cut_marks);
-            }
-            AutoLayoutDialogResult::AppendGridCopies {
-                source_layer_id,
-                new_positions_mm,
-                enable_cut_marks,
-            } => {
-                let count = new_positions_mm.len();
-                self.execute_command(
-                    DocumentCommand::AppendGridCopies {
-                        source_layer_id,
-                        new_positions_mm,
-                    },
-                    Some(format!(
-                        "{count} foto duplikat ditambahkan rapi di area kosong tanpa menumpuk."
-                    )),
-                );
-                self.sync_cut_marks_enabled(enable_cut_marks);
-            }
-        }
+        self.apply_auto_layout_result(auto_layout_result);
 
         // 9b) Dialog Modal Preset Placeholder Foto Siap Pakai
         let placeholder_result = if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -4032,9 +4410,9 @@ impl eframe::App for DmStudioApp {
             }
         }
 
-        // 11) Dialog Modal Pratinjau Cetak Real-Time ala CorelDRAW (terhubung ke Printer Windows)
-        let print_preview_result = if let Some(tab) = self.tabs.get(self.active_tab) {
-            self.print_preview_dialog.show(
+        // 11) Dialog Print Ringkas (`Ctrl+P`) & Hasil Print Preview Layar Penuh
+        let modal_print_result = if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.print_preview_dialog.show_print_dialog(
                 &ctx,
                 &tab.document,
                 &tab.textures,
@@ -4043,6 +4421,11 @@ impl eframe::App for DmStudioApp {
             )
         } else {
             PrintPreviewResult::None
+        };
+        let print_preview_result = if !matches!(docked_print_result, PrintPreviewResult::None) {
+            docked_print_result
+        } else {
+            modal_print_result
         };
         match print_preview_result {
             PrintPreviewResult::None | PrintPreviewResult::Closed => {}
@@ -4056,17 +4439,23 @@ impl eframe::App for DmStudioApp {
                         ctx_clone.request_repaint();
                     });
             }
-            PrintPreviewResult::PrintNow(options) => {
+            PrintPreviewResult::PrintNow {
+                options,
+                close_after,
+            } => {
                 if let Some(doc_clone) = self.active_tab_ref().map(|t| t.document.clone()) {
                     let pname = options.printer_name.clone();
                     let copies = options.copies;
                     let ctx_clone = ctx.clone();
-                    self.print_preview_dialog.open = false;
+                    if close_after {
+                        self.print_preview_dialog.close();
+                    }
                     self.printer.spawn_print(doc_clone, options, move || {
                         ctx_clone.request_repaint();
                     });
                     self.set_info(format!(
-                        "Mencetak {copies} lembar resolusi penuh ke \"{pname}\"..."
+                        "{} \"{pname}\" ({copies})...",
+                        tr("msg.doc.printing_now")
                     ));
                 }
             }

@@ -135,7 +135,7 @@ impl StudioTemplateId {
         };
 
         let mut doc = Document::new(settings).unwrap_or_default();
-        doc.cut_marks.enabled = true;
+        doc.cut_marks.enabled = false;
         let area = doc.printable_area_mm();
 
         match self {
@@ -281,6 +281,7 @@ pub enum WelcomeEvent {
     NewDocument,
     OpenProjectPicker,
     OpenRecentProject(PathBuf),
+    RemoveRecentProject(PathBuf),
     ClearRecentList,
     CreateFromTemplate(StudioTemplateId),
     ToggleShowOnStartup(bool),
@@ -592,18 +593,20 @@ impl WelcomeScreen {
                 );
                 ui.add_space(8.0);
 
-                // Lebar kolom tabel yang proporsional & responsif
+                // Lebar kolom tabel yang proporsional & responsif (termasuk kolom tombol × di kanan)
                 let thumb_col_w = 88.0_f32;
-                let size_col_w = 82.0_f32;
-                let date_col_w = 132.0_f32;
+                let size_col_w = 90.0_f32;
+                let date_col_w = 148.0_f32;
+                let close_col_w = 32.0_f32;
                 let flex_total =
-                    (avail_w - thumb_col_w - size_col_w - date_col_w - 40.0).max(160.0);
+                    (avail_w - thumb_col_w - size_col_w - date_col_w - close_col_w - 50.0)
+                        .max(160.0);
                 let name_col_w = flex_total * 0.45;
                 let loc_col_w = flex_total * 0.55;
 
                 // Header Kolom Tabel (memakai koordinat x persis sama dengan baris data di bawahnya)
                 let (hdr_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(avail_w, 20.0), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(avail_w, 26.0), Sense::hover());
                 let hy = hdr_rect.center().y;
                 let mut hx = hdr_rect.min.x + thumb_col_w + 10.0;
                 let hdr_name = tr("welcome.col.name");
@@ -618,10 +621,10 @@ impl WelcomeScreen {
                 ] {
                     draw_clipped_cell_text(
                         ui,
-                        Rect::from_min_size(Pos2::new(hx, hy - 10.0), Vec2::new(col_w, 20.0)),
+                        Rect::from_min_size(Pos2::new(hx, hy - 12.0), Vec2::new(col_w, 24.0)),
                         title,
-                        egui::FontId::proportional(11.0),
-                        theme::text_muted(),
+                        egui::FontId::proportional(13.5),
+                        theme::text_secondary(),
                     );
                     hx += col_w + 10.0;
                 }
@@ -757,11 +760,11 @@ impl WelcomeScreen {
                                 draw_clipped_cell_text(
                                     ui,
                                     Rect::from_min_size(
-                                        Pos2::new(x, cy - 12.0),
-                                        Vec2::new(name_col_w, 24.0),
+                                        Pos2::new(x, cy - 14.0),
+                                        Vec2::new(name_col_w, 28.0),
                                     ),
                                     &display_name,
-                                    egui::FontId::proportional(13.0),
+                                    egui::FontId::proportional(15.5),
                                     name_col,
                                 );
                                 x += name_col_w + 10.0;
@@ -769,11 +772,11 @@ impl WelcomeScreen {
                                 draw_clipped_cell_text(
                                     ui,
                                     Rect::from_min_size(
-                                        Pos2::new(x, cy - 12.0),
-                                        Vec2::new(loc_col_w, 24.0),
+                                        Pos2::new(x, cy - 13.0),
+                                        Vec2::new(loc_col_w, 26.0),
                                     ),
                                     &entry.location,
-                                    egui::FontId::proportional(12.0),
+                                    egui::FontId::proportional(13.5),
                                     theme::text_secondary(),
                                 );
                                 x += loc_col_w + 10.0;
@@ -781,11 +784,11 @@ impl WelcomeScreen {
                                 draw_clipped_cell_text(
                                     ui,
                                     Rect::from_min_size(
-                                        Pos2::new(x, cy - 12.0),
-                                        Vec2::new(size_col_w, 24.0),
+                                        Pos2::new(x, cy - 13.0),
+                                        Vec2::new(size_col_w, 26.0),
                                     ),
                                     &format_file_size(entry.size_bytes),
-                                    egui::FontId::proportional(12.0),
+                                    egui::FontId::proportional(13.5),
                                     theme::text_secondary(),
                                 );
                                 x += size_col_w + 10.0;
@@ -793,15 +796,51 @@ impl WelcomeScreen {
                                 draw_clipped_cell_text(
                                     ui,
                                     Rect::from_min_size(
-                                        Pos2::new(x, cy - 12.0),
-                                        Vec2::new(date_col_w, 24.0),
+                                        Pos2::new(x, cy - 13.0),
+                                        Vec2::new(date_col_w, 26.0),
                                     ),
                                     &entry.last_edited_label,
-                                    egui::FontId::proportional(12.0),
+                                    egui::FontId::proportional(13.5),
                                     theme::text_secondary(),
                                 );
 
-                                if row_resp
+                                // Tombol × untuk menghapus satu file dari daftar dokumen terbaru
+                                let close_rect = Rect::from_center_size(
+                                    Pos2::new(row_rect.max.x - 18.0, cy),
+                                    Vec2::splat(24.0),
+                                );
+                                let close_resp = ui
+                                    .interact(
+                                        close_rect,
+                                        ui.scope_id().with(("recent_remove", &entry.path)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(tr("welcome.remove_entry_tip"));
+                                let close_hovered = close_resp.hovered();
+                                if close_hovered {
+                                    ui.painter().rect_filled(
+                                        close_rect,
+                                        CornerRadius::same(5),
+                                        theme::palette().bg_control_active,
+                                    );
+                                }
+                                ui.painter().text(
+                                    close_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icons::X,
+                                    egui::FontId::proportional(13.5),
+                                    if close_hovered {
+                                        theme::icon_coral()
+                                    } else {
+                                        theme::text_muted()
+                                    },
+                                );
+
+                                if close_resp.clicked() {
+                                    self.thumb_cache.remove(&entry.path);
+                                    event = WelcomeEvent::RemoveRecentProject(entry.path.clone());
+                                } else if row_resp
                                     .on_hover_text(entry.path.display().to_string())
                                     .clicked()
                                 {
@@ -1133,26 +1172,26 @@ fn show_whats_new_tab(ui: &mut egui::Ui) {
         (
             icons::SLIDERS_HORIZONTAL,
             theme::icon_sky(),
-            "Dialog Dokumen Baru Profesional",
-            "Pilihan kertas lengkap (A6–A2, A3+, B5/B4, F4/Folio, 4R–10R Jumbo, Kustom), satuan mm/cm/in/px, orientasi visual, multi-halaman, dan pengaturan profil warna.",
+            tr("welcome.wn.1.title"),
+            tr("welcome.wn.1.desc"),
         ),
         (
             icons::IMAGE_SQUARE,
             theme::icon_emerald(),
-            "Placeholder Siap Pakai & Auto-Rotasi",
-            "Seret foto langsung dari File Explorer ke bingkai Placeholder — foto otomatis ter-crop proporsional dan ikut berputar bila bingkai diputar 90°/180°.",
+            tr("welcome.wn.2.title"),
+            tr("welcome.wn.2.desc"),
         ),
         (
             icons::PALETTE,
             theme::icon_amber(),
-            "Color Picker Profesional 4 Mode",
-            "Dilengkapi mode Spectrum, Harmonies (roda warna), Variations, dan Palettes dengan slider gradien RGB/HSV/CMYK dan input HEX.",
+            tr("welcome.wn.3.title"),
+            tr("welcome.wn.3.desc"),
         ),
         (
             icons::PRINTER,
             theme::icon_cyan(),
-            "Pratinjau Cetak Real-Time & Cetak Langsung Windows",
-            "Cetak ukuran fisik 100% langsung ke printer Windows atau ekspor PDF resolusi penuh lengkap dengan garis potong.",
+            tr("welcome.wn.4.title"),
+            tr("welcome.wn.4.desc"),
         ),
     ];
 
@@ -1200,34 +1239,16 @@ fn show_learn_tab(ui: &mut egui::Ui) {
     ui.add_space(10.0);
 
     let rows = [
-        (
-            "Ctrl+N / Ctrl+O / Ctrl+S",
-            "Dokumen Baru / Buka Proyek / Simpan Proyek (.dmps)",
-        ),
-        (
-            "Ctrl+V",
-            "Tempel gambar langsung dari WhatsApp, browser, screenshot, atau Explorer",
-        ),
-        (
-            "V / H / C / B / T / Z",
-            "Pindah / Geser / Crop / Kecerahan & Warna / Teks / Zoom",
-        ),
-        ("Tahan Spasi", "Geser kanvas sementara dari alat mana saja"),
-        (
-            "Ctrl+T",
-            "Ubah ukuran bebas (seret sudut/sisi atau ketik L & T)",
-        ),
-        ("Ctrl+J / Delete", "Duplikat layer / Hapus layer terpilih"),
-        (
-            "P / Ctrl+G",
-            "Tambah Placeholder siap pakai / Susun Otomatis & Lanjut Grid",
-        ),
-        (
-            "Ctrl+Shift+E / Ctrl+P",
-            "Ekspor PDF ukuran asli / Pratinjau & Cetak ke Printer Windows",
-        ),
-        ("Panah / Shift+Panah", "Geser layer presisi 1 mm / 10 mm"),
-        ("Enter / Esc", "Terapkan / Batalkan operasi aktif"),
+        (tr("welcome.learn.k1"), tr("welcome.learn.d1")),
+        (tr("welcome.learn.k2"), tr("welcome.learn.d2")),
+        (tr("welcome.learn.k3"), tr("welcome.learn.d3")),
+        (tr("welcome.learn.k4"), tr("welcome.learn.d4")),
+        (tr("welcome.learn.k5"), tr("welcome.learn.d5")),
+        (tr("welcome.learn.k6"), tr("welcome.learn.d6")),
+        (tr("welcome.learn.k7"), tr("welcome.learn.d7")),
+        (tr("welcome.learn.k8"), tr("welcome.learn.d8")),
+        (tr("welcome.learn.k9"), tr("welcome.learn.d9")),
+        (tr("welcome.learn.k10"), tr("welcome.learn.d10")),
     ];
 
     egui::Frame::NONE

@@ -285,15 +285,20 @@ pub enum LayerAlignment {
 
 impl LayerAlignment {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn label_key(self) -> &'static str {
         match self {
-            Self::Left => "Rata Kiri",
-            Self::CenterHorizontal => "Rata Tengah Horizontal",
-            Self::Right => "Rata Kanan",
-            Self::Top => "Rata Atas",
-            Self::CenterVertical => "Rata Tengah Vertikal",
-            Self::Bottom => "Rata Bawah",
+            Self::Left => "align.left",
+            Self::CenterHorizontal => "align.center_h",
+            Self::Right => "align.right",
+            Self::Top => "align.top",
+            Self::CenterVertical => "align.center_v",
+            Self::Bottom => "align.bottom",
         }
+    }
+
+    #[must_use]
+    pub fn label(self) -> String {
+        crate::core::i18n::tr(self.label_key())
     }
 }
 

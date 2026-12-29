@@ -51,6 +51,27 @@ pub struct ImageAsset {
     pub preview: Option<PreviewImage>,
 }
 
+impl ImageAsset {
+    /// Nama tampil ramah pengguna untuk kartu Panel Foto & Aset.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        use crate::core::i18n::tr;
+        match &self.origin {
+            ImageOrigin::FilePath(path) => path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(
+                    || format!("{} #{}", tr("layer.default.photo"), self.id.0),
+                    str::to_owned,
+                ),
+            ImageOrigin::EmbeddedPng(_) => {
+                format!("{} #{}", tr("layer.default.clipboard"), self.id.0)
+            }
+        }
+    }
+}
+
 /// Hasil pemuatan satu gambar dari thread latar belakang, siap dijadikan layer.
 #[derive(Debug, Clone)]
 pub struct LoadedImageData {

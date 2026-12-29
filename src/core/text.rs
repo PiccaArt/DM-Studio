@@ -156,12 +156,13 @@ impl TextLayerData {
     /// Ringkasan nama layer dari baris pertama isi teks.
     #[must_use]
     pub fn suggested_layer_name(&self) -> String {
+        let fallback = crate::core::i18n::tr("layer.meta.text");
         let first_line = self
             .content
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
-            .unwrap_or("Teks");
+            .unwrap_or(&fallback);
         let mut short: String = first_line.chars().take(24).collect();
         if first_line.chars().count() > 24 {
             short.push('…');

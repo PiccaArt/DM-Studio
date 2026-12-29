@@ -8,7 +8,9 @@ use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
 use egui_phosphor::regular as icons;
 
 use crate::core::command::CommandManager;
-use crate::core::document::{CutMarksStyle, Document, Layer, LayerId, LayerSelectMode};
+use crate::core::document::{
+    CutMarksStyle, Document, Layer, LayerId, LayerSelectMode, PaperPreset,
+};
 use crate::core::i18n::{Language, current_language, tr};
 use crate::core::layout::LayerAlignment;
 use crate::core::recent::RecentProjectEntry;
@@ -17,7 +19,7 @@ use crate::ui::canvas::{
     CanvasView, ColorSessionState, TextureCacheKey, draw_transformed_image, effective_layer_color,
     lookup_layer_texture,
 };
-use crate::ui::shortcuts::{ShortcutAction, TEMP_PAN_SHORTCUT_LABEL};
+use crate::ui::shortcuts::{ShortcutAction, temp_pan_shortcut_label};
 use crate::ui::theme;
 use crate::ui::toolbar::Tool;
 use crate::ui::welcome_screen::WelcomeTab;
@@ -85,6 +87,7 @@ pub enum PanelEvent {
     ConfirmColorAdjust,
     CancelColorAdjust,
     ResetLayerColor(LayerId),
+    ToggleFocusActiveEdit,
     CreateTextAtCenter,
     StartEditTextLayer(LayerId),
     OpenTextColorPicker([u8; 4]),
@@ -536,6 +539,24 @@ pub fn show_menu_bar(
                     ) {
                         c.show_rulers = !c.show_rulers;
                     }
+                    if menu_toggle_item(
+                        ui,
+                        c.show_floating_context_bar,
+                        icons::SLIDERS_HORIZONTAL,
+                        &tr("menu.view.floating_bar"),
+                        None,
+                    ) {
+                        c.show_floating_context_bar = !c.show_floating_context_bar;
+                    }
+                    if menu_toggle_item(
+                        ui,
+                        c.auto_zoom_focus_on_edit,
+                        icons::MAGNIFYING_GLASS_PLUS,
+                        &tr("menu.view.auto_zoom_focus"),
+                        None,
+                    ) {
+                        c.auto_zoom_focus_on_edit = !c.auto_zoom_focus_on_edit;
+                    }
                     ui.separator();
                     if menu_toggle_item(
                         ui,
@@ -726,7 +747,7 @@ pub fn show_menu_bar(
                             (LayerAlignment::CenterVertical, icons::ALIGN_CENTER_VERTICAL),
                             (LayerAlignment::Bottom, icons::ALIGN_BOTTOM),
                         ] {
-                            if menu_item(ui, icon, align.label(), None, has_selection) {
+                            if menu_item(ui, icon, &align.label(), None, has_selection) {
                                 event = PanelEvent::AlignSelectedLayers(align);
                             }
                         }
@@ -1555,10 +1576,11 @@ pub fn show_layer_box_contents(
                                         let dim_text =
                                             unit.format_dims(layer.width_mm, layer.height_mm);
                                         let subtitle = if layer.is_placeholder() {
-                                            format!("Placeholder • {dim_text}")
+                                            format!("{} • {dim_text}", tr("layer.meta.placeholder"))
                                         } else if let Some(text_data) = layer.text_data() {
                                             format!(
-                                                "Teks • {:.0} pt ({})",
+                                                "{} • {:.0} pt ({})",
+                                                tr("layer.meta.text"),
                                                 text_data.font_size_pt,
                                                 unit.format_compact_dims(
                                                     layer.width_mm,
@@ -1568,13 +1590,16 @@ pub fn show_layer_box_contents(
                                         } else {
                                             let mut extra = String::new();
                                             if !layer.crop.is_full() {
-                                                extra.push_str(" • Crop");
+                                                extra.push_str(" • ");
+                                                extra.push_str(&tr("layer.meta.crop"));
                                             }
                                             if !layer.color.is_neutral() {
-                                                extra.push_str(" • Warna");
+                                                extra.push_str(" • ");
+                                                extra.push_str(&tr("layer.meta.color"));
                                             }
                                             if layer.has_orientation_transform() {
-                                                extra.push_str(" • Putar/Balik");
+                                                extra.push_str(" • ");
+                                                extra.push_str(&tr("layer.meta.transform"));
                                             }
                                             format!("{dim_text}{extra}")
                                         };
@@ -2090,9 +2115,10 @@ pub fn show_status_bar(
 
         let tool_text = if temp_pan_active {
             format!(
-                "{} {} ({TEMP_PAN_SHORTCUT_LABEL})",
+                "{} {} ({})",
                 icons::HAND_PALM,
-                tr("opt.badge.hand")
+                tr("opt.badge.hand"),
+                temp_pan_shortcut_label()
             )
         } else if crop_active {
             format!(
@@ -2140,10 +2166,14 @@ pub fn show_status_bar(
         let active_unit = current_display_unit();
         if let Some(doc) = document {
             let (px_w, px_h) = doc.pixel_dimensions();
+            let preset_name = if doc.settings.preset == PaperPreset::Custom {
+                tr("paper.custom")
+            } else {
+                doc.settings.preset.short_name().to_owned()
+            };
             ui.label(
                 RichText::new(format!(
-                    "{}: {} ({px_w} × {px_h} px @ {} DPI)",
-                    doc.settings.preset.short_name(),
+                    "{preset_name}: {} ({px_w} × {px_h} px @ {} DPI)",
                     active_unit.format_dims(doc.width_mm(), doc.height_mm()),
                     doc.settings.dpi
                 ))

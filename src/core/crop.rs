@@ -124,45 +124,47 @@ impl CropPreset {
         ]
     }
 
-    /// Label singkat untuk tombol pilihan cepat.
+    /// Label singkat untuk tombol pilihan cepat (sesuai bahasa aktif).
     #[must_use]
-    pub const fn short_label(self) -> &'static str {
+    pub fn short_label(self) -> String {
+        use crate::core::i18n::tr;
         match self {
-            Self::Free => "Bebas",
-            Self::Original => "Asli",
-            Self::PasFoto2x3 => "2×3 cm",
-            Self::PasFoto3x4 => "3×4 cm",
-            Self::PasFoto4x6 => "4×6 cm",
-            Self::R2 => "2R",
-            Self::R3 => "3R",
-            Self::R4 => "4R",
-            Self::R5 => "5R",
-            Self::R6 => "6R",
-            Self::R8 => "8R",
-            Self::R8Jumbo => "8R Jumbo",
-            Self::R10 => "10R",
-            Self::R10Jumbo => "10R Jumbo",
+            Self::Free => tr("crop.short.free"),
+            Self::Original => tr("crop.short.original"),
+            Self::PasFoto2x3 => "2×3 cm".to_owned(),
+            Self::PasFoto3x4 => "3×4 cm".to_owned(),
+            Self::PasFoto4x6 => "4×6 cm".to_owned(),
+            Self::R2 => "2R".to_owned(),
+            Self::R3 => "3R".to_owned(),
+            Self::R4 => "4R".to_owned(),
+            Self::R5 => "5R".to_owned(),
+            Self::R6 => "6R".to_owned(),
+            Self::R8 => "8R".to_owned(),
+            Self::R8Jumbo => "8R Jumbo".to_owned(),
+            Self::R10 => "10R".to_owned(),
+            Self::R10Jumbo => "10R Jumbo".to_owned(),
         }
     }
 
-    /// Label lengkap beserta ukuran cetak standar (mm) dalam orientasi potret.
+    /// Label lengkap beserta ukuran cetak standar (mm) dalam orientasi potret (sesuai bahasa aktif).
     #[must_use]
-    pub const fn detailed_label(self) -> &'static str {
+    pub fn detailed_label(self) -> String {
+        use crate::core::i18n::tr;
         match self {
-            Self::Free => "Bebas (tanpa kunci rasio)",
-            Self::Original => "Rasio Asli Foto",
-            Self::PasFoto2x3 => "Pas Foto 2×3 cm (20 × 30 mm)",
-            Self::PasFoto3x4 => "Pas Foto 3×4 cm (30 × 40 mm)",
-            Self::PasFoto4x6 => "Pas Foto 4×6 cm (40 × 60 mm)",
-            Self::R2 => "2R (60 × 90 mm)",
-            Self::R3 => "3R (89 × 127 mm)",
-            Self::R4 => "4R (102 × 152 mm)",
-            Self::R5 => "5R (127 × 178 mm)",
-            Self::R6 => "6R (152 × 203 mm)",
-            Self::R8 => "8R (203 × 254 mm)",
-            Self::R8Jumbo => "8R Jumbo (203 × 305 mm)",
-            Self::R10 => "10R (254 × 305 mm)",
-            Self::R10Jumbo => "10R Jumbo (254 × 381 mm)",
+            Self::Free => tr("crop.preset.free"),
+            Self::Original => tr("crop.preset.original"),
+            Self::PasFoto2x3 => format!("{} 2×3 cm (20 × 30 mm)", tr("crop.preset.id_prefix")),
+            Self::PasFoto3x4 => format!("{} 3×4 cm (30 × 40 mm)", tr("crop.preset.id_prefix")),
+            Self::PasFoto4x6 => format!("{} 4×6 cm (40 × 60 mm)", tr("crop.preset.id_prefix")),
+            Self::R2 => "2R (60 × 90 mm)".to_owned(),
+            Self::R3 => "3R (89 × 127 mm)".to_owned(),
+            Self::R4 => "4R (102 × 152 mm)".to_owned(),
+            Self::R5 => "5R (127 × 178 mm)".to_owned(),
+            Self::R6 => "6R (152 × 203 mm)".to_owned(),
+            Self::R8 => "8R (203 × 254 mm)".to_owned(),
+            Self::R8Jumbo => "8R Jumbo (203 × 305 mm)".to_owned(),
+            Self::R10 => "10R (254 × 305 mm)".to_owned(),
+            Self::R10Jumbo => "10R Jumbo (254 × 381 mm)".to_owned(),
         }
     }
 

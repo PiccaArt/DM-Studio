@@ -310,18 +310,54 @@ pub fn show_top_toolbar(
         ui.separator();
         ui.add_space(2.0);
 
-        if quick_icon_btn(
-            ui,
-            icons::GRID_FOUR,
-            p.icon_sky,
-            format!(
-                "{} ({})",
-                tr("tabbar.auto_layout_tip"),
-                ShortcutAction::AutoLayout.label()
-            ),
-            quick.has_layers,
-        ) {
-            event = TabBarEvent::AutoLayout;
+        // Tombol Pil menonjol untuk fitur andalan "Susun Otomatis"
+        {
+            let enabled = quick.has_layers;
+            let (fill, stroke, icon_col, text_col) = if enabled {
+                (
+                    p.accent_amber_soft,
+                    Stroke::new(1.0, p.accent_amber_border),
+                    p.accent_amber,
+                    p.text_primary,
+                )
+            } else {
+                (
+                    p.bg_control,
+                    Stroke::new(1.0, p.border_subtle),
+                    p.icon_disabled,
+                    p.text_muted,
+                )
+            };
+            let pill_resp = ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(
+                        RichText::new(format!(
+                            "{}  {}",
+                            icons::GRID_FOUR,
+                            tr("tabbar.auto_layout_pill")
+                        ))
+                        .size(11.5)
+                        .strong()
+                        .color(text_col),
+                    )
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(CornerRadius::same(12))
+                    .min_size(Vec2::new(0.0, 24.0)),
+                )
+                .on_hover_text(format!(
+                    "{} ({})",
+                    tr("tabbar.auto_layout_tip"),
+                    ShortcutAction::AutoLayout.label()
+                ));
+            let _ = icon_col;
+            if enabled {
+                let pill_resp = pill_resp.on_hover_cursor(CursorIcon::PointingHand);
+                if pill_resp.clicked() {
+                    event = TabBarEvent::AutoLayout;
+                }
+            }
         }
         if quick_icon_btn(
             ui,
@@ -683,12 +719,12 @@ pub fn show_document_tabs_strip(
                             for (idx, tab) in tabs.iter().enumerate() {
                                 let is_active = !welcome_active && idx == active_index;
                                 let fill = if is_active {
-                                    p.accent_amber_soft
+                                    p.bg_card_header
                                 } else {
-                                    p.bg_card
+                                    p.bg_chrome
                                 };
                                 let stroke = if is_active {
-                                    Stroke::new(1.0, p.accent_amber_border)
+                                    Stroke::new(1.0, p.border_strong)
                                 } else {
                                     Stroke::new(1.0, p.border_subtle)
                                 };
@@ -707,25 +743,13 @@ pub fn show_document_tabs_strip(
                                     .corner_radius(CornerRadius {
                                         nw: theme::CONTROL_RADIUS,
                                         ne: theme::CONTROL_RADIUS,
-                                        sw: 2,
-                                        se: 2,
+                                        sw: 0,
+                                        se: 0,
                                     })
-                                    .inner_margin(egui::Margin::symmetric(8, 3))
+                                    .inner_margin(egui::Margin::symmetric(10, 4))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 5.0;
-
-                                            if is_active {
-                                                let (dot_rect, _) = ui.allocate_exact_size(
-                                                    Vec2::splat(6.0),
-                                                    Sense::hover(),
-                                                );
-                                                ui.painter().circle_filled(
-                                                    dot_rect.center(),
-                                                    2.5,
-                                                    p.accent_amber,
-                                                );
-                                            }
 
                                             let title_resp = ui
                                                 .add(
@@ -787,10 +811,10 @@ pub fn show_document_tabs_strip(
                                     let r = frame_resp.response.rect;
                                     ui.painter().line_segment(
                                         [
-                                            Pos2::new(r.min.x + 2.0, r.max.y - 1.0),
-                                            Pos2::new(r.max.x - 2.0, r.max.y - 1.0),
+                                            Pos2::new(r.min.x + 2.0, r.max.y - 0.5),
+                                            Pos2::new(r.max.x - 2.0, r.max.y - 0.5),
                                         ],
-                                        Stroke::new(2.0, p.accent_amber),
+                                        Stroke::new(3.0, p.accent_amber),
                                     );
                                 }
                             }

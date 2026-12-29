@@ -88,13 +88,13 @@ impl PaletteCategory {
         Self::Recent,
     ];
 
-    const fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::StudioBasic => "Dasar & Cetak Studio",
-            Self::PasFoto => "Latar & Warna Pas Foto",
-            Self::PastelWedding => "Pastel & Undangan",
-            Self::ElegantGold => "Elegan, Emas & Gelap",
-            Self::Recent => "Terakhir Dipakai",
+            Self::StudioBasic => tr("cp.pal.studio_basic"),
+            Self::PasFoto => tr("cp.pal.pas_foto"),
+            Self::PastelWedding => tr("cp.pal.pastel"),
+            Self::ElegantGold => tr("cp.pal.elegant_gold"),
+            Self::Recent => tr("cp.pal.recent"),
         }
     }
 }
@@ -256,277 +256,275 @@ impl ColorPickerDialog {
                     window_open = false;
                 }
                 theme::dialog_body_frame().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 8.0;
 
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
 
-                    // =========================================================
-                    // KOLOM KIRI: 4 MODE (Spectrum, Harmonies, Variations, Palettes)
-                    // =========================================================
-                    ui.vertical(|ui| {
-                        ui.set_width(308.0);
+                        // =========================================================
+                        // KOLOM KIRI: 4 MODE (Spectrum, Harmonies, Variations, Palettes)
+                        // =========================================================
+                        ui.vertical(|ui| {
+                            ui.set_width(308.0);
 
-                        // Tab Bar 4 Mode (gaya referensi)
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            let tab_w = (308.0 - 9.0) / 4.0;
-                            for tab in PickerTab::ALL {
-                                let active = self.active_tab == tab;
-                                let fill = if active {
-                                    theme::accent_amber_fill()
-                                } else {
-                                    theme::bg_control()
-                                };
-                                let border = if active {
-                                    theme::accent_amber()
-                                } else {
-                                    theme::border_subtle()
-                                };
-                                let text_col = if active {
-                                    theme::accent_amber()
-                                } else {
-                                    theme::text_secondary()
-                                };
-                                if ui
-                                    .add_sized(
-                                        Vec2::new(tab_w, 26.0),
-                                        egui::Button::new(
-                                            RichText::new(tab.label())
-                                                .size(11.0)
-                                                .strong()
-                                                .color(text_col),
+                            // Tab Bar 4 Mode (gaya referensi)
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                let tab_w = (308.0 - 9.0) / 4.0;
+                                for tab in PickerTab::ALL {
+                                    let active = self.active_tab == tab;
+                                    let fill = if active {
+                                        theme::accent_amber_fill()
+                                    } else {
+                                        theme::bg_control()
+                                    };
+                                    let border = if active {
+                                        theme::accent_amber()
+                                    } else {
+                                        theme::border_subtle()
+                                    };
+                                    let text_col = if active {
+                                        theme::accent_amber()
+                                    } else {
+                                        theme::text_secondary()
+                                    };
+                                    if ui
+                                        .add_sized(
+                                            Vec2::new(tab_w, 26.0),
+                                            egui::Button::new(
+                                                RichText::new(tab.label())
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(text_col),
+                                            )
+                                            .fill(fill)
+                                            .stroke(Stroke::new(1.0, border))
+                                            .corner_radius(CornerRadius::same(
+                                                theme::CONTROL_RADIUS,
+                                            )),
                                         )
-                                        .fill(fill)
-                                        .stroke(Stroke::new(1.0, border))
-                                        .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.active_tab = tab;
-                                }
-                            }
-                        });
-
-                        // Kartu Isi Mode Aktif
-                        egui::Frame::NONE
-                            .fill(theme::bg_card())
-                            .stroke(Stroke::new(1.0, theme::border_subtle()))
-                            .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-                            .inner_margin(11.0)
-                            .show(ui, |ui| {
-                                ui.set_width(284.0);
-                                ui.set_min_height(312.0);
-                                match self.active_tab {
-                                    PickerTab::Spectrum => self.show_spectrum_tab(ui),
-                                    PickerTab::Harmonies => self.show_harmonies_tab(ui),
-                                    PickerTab::Variations => self.show_variations_tab(ui),
-                                    PickerTab::Palettes => self.show_palettes_tab(ui),
+                                        .clicked()
+                                    {
+                                        self.active_tab = tab;
+                                    }
                                 }
                             });
-                    });
 
-                    // =========================================================
-                    // KOLOM KANAN: Swatch Lama/Baru, HEX, Primary & Secondary Sliders
-                    // =========================================================
-                    ui.vertical(|ui| {
-                        ui.set_width(336.0);
-
-                        // Baris atas: judul & centang Pratinjau
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("cp.active_color"))
-                                    .strong()
-                                    .color(theme::text_primary()),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.checkbox(&mut self.live_preview, tr("cp.preview"));
-                                },
-                            );
+                            // Kartu Isi Mode Aktif
+                            egui::Frame::NONE
+                                .fill(theme::bg_card())
+                                .stroke(Stroke::new(1.0, theme::border_subtle()))
+                                .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+                                .inner_margin(11.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(284.0);
+                                    ui.set_min_height(312.0);
+                                    match self.active_tab {
+                                        PickerTab::Spectrum => self.show_spectrum_tab(ui),
+                                        PickerTab::Harmonies => self.show_harmonies_tab(ui),
+                                        PickerTab::Variations => self.show_variations_tab(ui),
+                                        PickerTab::Palettes => self.show_palettes_tab(ui),
+                                    }
+                                });
                         });
 
-                        // Baris Swatch Lama | Baru + HEX + Hitam/Putih
-                        let cur_rgb = self.current_rgb();
-                        let old_col = Color32::from_rgb(
-                            self.original_rgba[0],
-                            self.original_rgba[1],
-                            self.original_rgba[2],
-                        );
-                        let new_col = Color32::from_rgb(cur_rgb[0], cur_rgb[1], cur_rgb[2]);
+                        // =========================================================
+                        // KOLOM KANAN: Swatch Lama/Baru, HEX, Primary & Secondary Sliders
+                        // =========================================================
+                        ui.vertical(|ui| {
+                            ui.set_width(336.0);
 
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            // Baris atas: judul & centang Pratinjau
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("cp.active_color"))
+                                        .strong()
+                                        .color(theme::text_primary()),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.checkbox(&mut self.live_preview, tr("cp.preview"));
+                                    },
+                                );
+                            });
 
-                            // Kotak perbandingan Warna Lama | Warna Baru
-                            let (pair_rect, pair_resp) =
-                                ui.allocate_exact_size(Vec2::new(92.0, 28.0), Sense::click());
-                            let half_w = pair_rect.width() * 0.5;
-                            let left_r =
-                                Rect::from_min_size(pair_rect.min, Vec2::new(half_w, 28.0));
-                            let right_r = Rect::from_min_size(
-                                Pos2::new(pair_rect.min.x + half_w, pair_rect.min.y),
-                                Vec2::new(half_w, 28.0),
+                            // Baris Swatch Lama | Baru + HEX + Hitam/Putih
+                            let cur_rgb = self.current_rgb();
+                            let old_col = Color32::from_rgb(
+                                self.original_rgba[0],
+                                self.original_rgba[1],
+                                self.original_rgba[2],
                             );
-                            let p = ui.painter();
-                            p.rect_filled(left_r, CornerRadius::same(4), old_col);
-                            p.rect_filled(right_r, CornerRadius::same(4), new_col);
-                            p.rect_stroke(
-                                pair_rect,
-                                CornerRadius::same(4),
-                                Stroke::new(1.0, theme::border_strong()),
-                                egui::StrokeKind::Inside,
-                            );
-                            if pair_resp.clicked()
-                                && let Some(pos) = pair_resp.interact_pointer_pos()
-                                && left_r.contains(pos)
-                            {
-                                self.set_from_rgba(self.original_rgba);
-                            }
-                            pair_resp.on_hover_text(
-                                "Kiri: warna sebelumnya (klik untuk kembalikan)  |  Kanan: warna baru",
-                            );
+                            let new_col = Color32::from_rgb(cur_rgb[0], cur_rgb[1], cur_rgb[2]);
+
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+
+                                // Kotak perbandingan Warna Lama | Warna Baru
+                                let (pair_rect, pair_resp) =
+                                    ui.allocate_exact_size(Vec2::new(92.0, 28.0), Sense::click());
+                                let half_w = pair_rect.width() * 0.5;
+                                let left_r =
+                                    Rect::from_min_size(pair_rect.min, Vec2::new(half_w, 28.0));
+                                let right_r = Rect::from_min_size(
+                                    Pos2::new(pair_rect.min.x + half_w, pair_rect.min.y),
+                                    Vec2::new(half_w, 28.0),
+                                );
+                                let p = ui.painter();
+                                p.rect_filled(left_r, CornerRadius::same(4), old_col);
+                                p.rect_filled(right_r, CornerRadius::same(4), new_col);
+                                p.rect_stroke(
+                                    pair_rect,
+                                    CornerRadius::same(4),
+                                    Stroke::new(1.0, theme::border_strong()),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if pair_resp.clicked()
+                                    && let Some(pos) = pair_resp.interact_pointer_pos()
+                                    && left_r.contains(pos)
+                                {
+                                    self.set_from_rgba(self.original_rgba);
+                                }
+                                pair_resp.on_hover_text(tr("cp.compare_tip"));
+
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("#").strong().color(theme::text_secondary()),
+                                );
+                                let hex_resp = ui.add_sized(
+                                    Vec2::new(84.0, 24.0),
+                                    egui::TextEdit::singleline(&mut self.hex_input)
+                                        .font(egui::TextStyle::Monospace)
+                                        .char_limit(7),
+                                );
+                                if hex_resp.changed()
+                                    && let Some(parsed) = parse_hex_rgb(&self.hex_input)
+                                {
+                                    let (h, s, v) = rgb_to_hsv(parsed[0], parsed[1], parsed[2]);
+                                    if s > 0.01 && v > 0.01 {
+                                        self.hue = h;
+                                    }
+                                    self.sat = s;
+                                    self.val = v;
+                                }
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if quick_swatch_button(
+                                            ui,
+                                            Color32::WHITE,
+                                            &tr("cp.quick_white"),
+                                        ) {
+                                            self.set_from_rgb([255, 255, 255]);
+                                        }
+                                        if quick_swatch_button(
+                                            ui,
+                                            Color32::from_rgb(18, 18, 18),
+                                            &tr("cp.quick_black"),
+                                        ) {
+                                            self.set_from_rgb([18, 18, 18]);
+                                        }
+                                    },
+                                );
+                            });
+
+                            ui.add_space(4.0);
+                            ui.separator();
+
+                            // --- Blok Slider Primary ---
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("cp.primary"))
+                                        .small()
+                                        .strong()
+                                        .color(theme::text_secondary()),
+                                );
+                                egui::ComboBox::from_id_salt("color_picker_primary_model")
+                                    .width(116.0)
+                                    .selected_text(self.primary_model.label())
+                                    .show_ui(ui, |ui| {
+                                        for model in SliderModel::PRIMARY_ALL {
+                                            if ui
+                                                .selectable_label(
+                                                    self.primary_model == model,
+                                                    model.label(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.primary_model = model;
+                                            }
+                                        }
+                                    });
+                            });
+                            self.show_slider_model(ui, self.primary_model, "primary");
 
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("#")
-                                    .strong()
-                                    .color(theme::text_secondary()),
-                            );
-                            let hex_resp = ui.add_sized(
-                                Vec2::new(84.0, 24.0),
-                                egui::TextEdit::singleline(&mut self.hex_input)
-                                    .font(egui::TextStyle::Monospace)
-                                    .char_limit(7),
-                            );
-                            if hex_resp.changed()
-                                && let Some(parsed) = parse_hex_rgb(&self.hex_input)
-                            {
-                                let (h, s, v) = rgb_to_hsv(parsed[0], parsed[1], parsed[2]);
-                                if s > 0.01 && v > 0.01 {
-                                    self.hue = h;
-                                }
-                                self.sat = s;
-                                self.val = v;
+                            ui.separator();
+
+                            // --- Blok Slider Secondary ---
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("cp.secondary"))
+                                        .small()
+                                        .strong()
+                                        .color(theme::text_secondary()),
+                                );
+                                egui::ComboBox::from_id_salt("color_picker_secondary_model")
+                                    .width(116.0)
+                                    .selected_text(self.secondary_model.label())
+                                    .show_ui(ui, |ui| {
+                                        for model in SliderModel::SECONDARY_ALL {
+                                            if ui
+                                                .selectable_label(
+                                                    self.secondary_model == model,
+                                                    model.label(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.secondary_model = model;
+                                            }
+                                        }
+                                    });
+                            });
+                            if self.secondary_model != SliderModel::None {
+                                self.show_slider_model(ui, self.secondary_model, "secondary");
                             }
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    if quick_swatch_button(
-                                        ui,
-                                        Color32::WHITE,
-                                        "Putih (#FFFFFF)",
-                                    ) {
-                                        self.set_from_rgb([255, 255, 255]);
-                                    }
-                                    if quick_swatch_button(
-                                        ui,
-                                        Color32::from_rgb(18, 18, 18),
-                                        "Hitam (#121212)",
-                                    ) {
-                                        self.set_from_rgb([18, 18, 18]);
-                                    }
-                                },
-                            );
                         });
+                    });
 
-                        ui.add_space(4.0);
-                        ui.separator();
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(2.0);
 
-                        // --- Blok Slider Primary ---
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("cp.primary"))
-                                    .small()
-                                    .strong()
-                                    .color(theme::text_secondary()),
-                            );
-                            egui::ComboBox::from_id_salt("color_picker_primary_model")
-                                .width(116.0)
-                                .selected_text(self.primary_model.label())
-                                .show_ui(ui, |ui| {
-                                    for model in SliderModel::PRIMARY_ALL {
-                                        if ui
-                                            .selectable_label(
-                                                self.primary_model == model,
-                                                model.label(),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.primary_model = model;
-                                        }
-                                    }
-                                });
-                        });
-                        self.show_slider_model(ui, self.primary_model, "primary");
-
-                        ui.add_space(6.0);
-                        ui.separator();
-
-                        // --- Blok Slider Secondary ---
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("cp.secondary"))
-                                    .small()
-                                    .strong()
-                                    .color(theme::text_secondary()),
-                            );
-                            egui::ComboBox::from_id_salt("color_picker_secondary_model")
-                                .width(116.0)
-                                .selected_text(self.secondary_model.label())
-                                .show_ui(ui, |ui| {
-                                    for model in SliderModel::SECONDARY_ALL {
-                                        if ui
-                                            .selectable_label(
-                                                self.secondary_model == model,
-                                                model.label(),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.secondary_model = model;
-                                        }
-                                    }
-                                });
-                        });
-                        if self.secondary_model != SliderModel::None {
-                            self.show_slider_model(ui, self.secondary_model, "secondary");
+                    // Footer Tombol Seragam: Terapkan (Hijau solid) & Batal (Merah solid)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if ui
+                            .add(theme::confirm_button(format!(
+                                "{}  {} ({})",
+                                icons::CHECK,
+                                tr("common.apply"),
+                                ShortcutAction::Confirm.label()
+                            )))
+                            .clicked()
+                        {
+                            confirm_requested = true;
+                        }
+                        if ui
+                            .add(theme::cancel_button(format!(
+                                "{} ({})",
+                                tr("common.cancel"),
+                                ShortcutAction::Cancel.label()
+                            )))
+                            .clicked()
+                        {
+                            cancel_requested = true;
                         }
                     });
-                });
-
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(2.0);
-
-                // Footer Tombol Seragam: Terapkan (Hijau solid) & Batal (Merah solid)
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui
-                        .add(theme::confirm_button(format!(
-                            "{}  {} ({})",
-                            icons::CHECK,
-                            tr("common.apply"),
-                            ShortcutAction::Confirm.label()
-                        )))
-                        .clicked()
-                    {
-                        confirm_requested = true;
-                    }
-                    if ui
-                        .add(theme::cancel_button(format!(
-                            "{} ({})",
-                            tr("common.cancel"),
-                            ShortcutAction::Cancel.label()
-                        )))
-                        .clicked()
-                    {
-                        cancel_requested = true;
-                    }
-                });
                 });
             });
 
@@ -693,8 +691,9 @@ impl ColorPickerDialog {
                     self.sync_hex_from_hsv();
                 }
                 resp.on_hover_text(format!(
-                    "#{} (klik untuk memilih warna ini)",
-                    rgb_to_hex(rgb[0], rgb[1], rgb[2])
+                    "#{} ({})",
+                    rgb_to_hex(rgb[0], rgb[1], rgb[2]),
+                    tr("cp.click_to_pick")
                 ));
             }
         });
@@ -1026,10 +1025,27 @@ impl ColorPickerDialog {
                             if resp.clicked() {
                                 self.set_from_rgb(rgb);
                             }
-                            resp.on_hover_text(format!(
-                                "{name}\n#{}",
-                                rgb_to_hex(rgb[0], rgb[1], rgb[2])
-                            ));
+                            resp.on_hover_text(
+                                if self.palette_category == PaletteCategory::Recent {
+                                    format!(
+                                        "{}\n#{}  •  RGB({}, {}, {})",
+                                        tr("cp.pal.recent"),
+                                        rgb_to_hex(rgb[0], rgb[1], rgb[2]),
+                                        rgb[0],
+                                        rgb[1],
+                                        rgb[2]
+                                    )
+                                } else {
+                                    let _ = name;
+                                    format!(
+                                        "#{}  •  RGB({}, {}, {})",
+                                        rgb_to_hex(rgb[0], rgb[1], rgb[2]),
+                                        rgb[0],
+                                        rgb[1],
+                                        rgb[2]
+                                    )
+                                },
+                            );
                         }
                     });
                     ui.add_space(gap);

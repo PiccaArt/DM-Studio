@@ -7,7 +7,9 @@ use crate::core::document::{
     CutMarksSettings, Document, DocumentError, DocumentSettings, GuideId, GuideLine,
     GuideOrientation, Layer, LayerId, LayerKind, MIN_LAYER_MM,
 };
-use crate::core::image_asset::{ImageAsset, LoadedImageData, compute_initial_layer_rect_mm};
+use crate::core::image_asset::{
+    ImageAsset, ImageAssetId, ImageOrigin, LoadedImageData, compute_initial_layer_rect_mm,
+};
 use crate::core::layout::LayerAlignment;
 use crate::core::text::TextLayerData;
 use crate::core::transform::{
@@ -162,6 +164,28 @@ pub enum DocumentCommand {
         layer_id: LayerId,
         preset_label: String,
     },
+    /// Mendaftarkan foto ke baki aset dokumen (`document.assets`) tanpa langsung menambah layer di kanvas.
+    RegisterImageAssets { items: Vec<LoadedImageData> },
+    /// Mengisi Placeholder (atau mengganti foto slot) memakai aset yang sudah terdaftar di baki Foto & Aset.
+    FillPlaceholderWithAsset {
+        target_layer_id: LayerId,
+        asset_id: ImageAssetId,
+        asset_rotation_quarter: u8,
+    },
+    /// Mengisi hingga `count` Placeholder kosong secara otomatis memakai 1 aset dalam 1 langkah Undo/Redo.
+    AutoFillPlaceholdersWithAsset {
+        asset_id: ImageAssetId,
+        asset_rotation_quarter: u8,
+        count: usize,
+    },
+    /// Menambahkan layer foto baru di kanvas dari aset yang sudah ada di baki Foto & Aset.
+    AddImageLayerFromAsset {
+        asset_id: ImageAssetId,
+        asset_rotation_quarter: u8,
+        anchor_center_mm: Option<(f64, f64)>,
+    },
+    /// Menghapus satu aset foto dari baki jika tidak sedang dipakai oleh layer mana pun.
+    RemoveUnusedAsset { asset_id: ImageAssetId },
     /// Menambahkan garis bantu (*Guideline*) baru pada posisi milimeter tertentu.
     AddGuide {
         orientation: GuideOrientation,
@@ -176,65 +200,70 @@ pub enum DocumentCommand {
 }
 
 impl DocumentCommand {
-    /// Nama perintah yang ramah pengguna (untuk riwayat undo/redo).
+    /// Kunci i18n nama perintah yang ramah pengguna (untuk riwayat undo/redo & status bar).
     #[must_use]
     pub const fn description(&self) -> &'static str {
         match self {
-            Self::CreateNewDocument(_) => "Buat Dokumen Baru",
-            Self::UpdateDocumentSettings(_) => "Ubah Pengaturan Dokumen",
-            Self::AddImageLayers { .. } => "Tambah Layer Foto",
-            Self::PasteCopiedLayers { .. } => "Tempel Layer",
-            Self::RemoveLayers { .. } => "Hapus Layer",
-            Self::TransformLayer { .. } => "Ubah Posisi/Ukuran Layer",
-            Self::MoveLayersDelta { .. } => "Geser Layer",
-            Self::DuplicateLayers { .. } => "Duplikat Layer",
-            Self::SetLayerVisibility { .. } => "Ubah Tampilan Layer",
-            Self::SetLayerLocked { .. } => "Ubah Kunci Layer",
-            Self::SetLayerKeepAspect { .. } => "Ubah Kunci Rasio Layer",
-            Self::RenameLayer { .. } => "Ganti Nama Layer",
-            Self::MoveLayerOrder { .. } => "Ubah Urutan Layer",
-            Self::MoveLayerOrderExtreme { to_top: true, .. } => "Bawa Layer ke Paling Atas",
-            Self::MoveLayerOrderExtreme { to_top: false, .. } => "Kirim Layer ke Paling Bawah",
-            Self::ReorderLayers { .. } => "Geser Urutan Layer",
-            Self::RotateLayers { quarter_cw: 1, .. } => "Putar 90° Kanan",
-            Self::RotateLayers { quarter_cw: 2, .. } => "Putar 180°",
-            Self::RotateLayers { quarter_cw: 3, .. } => "Putar 90° Kiri",
-            Self::RotateLayers { .. } => "Putar Layer",
+            Self::CreateNewDocument(_) => "cmd.new_doc",
+            Self::UpdateDocumentSettings(_) => "cmd.update_doc",
+            Self::AddImageLayers { .. } => "cmd.add_image",
+            Self::PasteCopiedLayers { .. } => "cmd.paste_layers",
+            Self::RemoveLayers { .. } => "cmd.remove_layers",
+            Self::TransformLayer { .. } => "cmd.transform_layer",
+            Self::MoveLayersDelta { .. } => "cmd.move_layers",
+            Self::DuplicateLayers { .. } => "cmd.duplicate_layers",
+            Self::SetLayerVisibility { .. } => "cmd.toggle_visibility",
+            Self::SetLayerLocked { .. } => "cmd.toggle_lock",
+            Self::SetLayerKeepAspect { .. } => "cmd.toggle_aspect",
+            Self::RenameLayer { .. } => "cmd.rename_layer",
+            Self::MoveLayerOrder { .. } => "cmd.move_order",
+            Self::MoveLayerOrderExtreme { to_top: true, .. } => "cmd.bring_front",
+            Self::MoveLayerOrderExtreme { to_top: false, .. } => "cmd.send_back",
+            Self::ReorderLayers { .. } => "cmd.reorder_layers",
+            Self::RotateLayers { quarter_cw: 1, .. } => "cmd.rotate_cw",
+            Self::RotateLayers { quarter_cw: 2, .. } => "cmd.rotate_180",
+            Self::RotateLayers { quarter_cw: 3, .. } => "cmd.rotate_ccw",
+            Self::RotateLayers { .. } => "cmd.rotate_layer",
             Self::FlipLayers {
                 horizontal: true, ..
-            } => "Balik Horizontal",
+            } => "cmd.flip_h",
             Self::FlipLayers {
                 horizontal: false, ..
-            } => "Balik Vertikal",
-            Self::AlignLayers { alignment, .. } => alignment.label(),
+            } => "cmd.flip_v",
+            Self::AlignLayers { alignment, .. } => alignment.label_key(),
             Self::ApplyTransformations {
                 operation, copies, ..
             } => match (operation, *copies > 0) {
-                (TransformOperation::Position { .. }, false) => "Transformasi Posisi",
-                (TransformOperation::Position { .. }, true) => "Gandakan Posisi",
-                (TransformOperation::RotateQuarter { .. }, false) => "Transformasi Putar",
-                (TransformOperation::RotateQuarter { .. }, true) => "Gandakan & Putar",
-                (TransformOperation::ScaleMirror { .. }, false) => "Transformasi Skala/Cermin",
-                (TransformOperation::ScaleMirror { .. }, true) => "Gandakan Skala/Cermin",
-                (TransformOperation::Size { .. }, false) => "Transformasi Ukuran",
-                (TransformOperation::Size { .. }, true) => "Gandakan & Ubah Ukuran",
+                (TransformOperation::Position { .. }, false) => "cmd.tx_pos",
+                (TransformOperation::Position { .. }, true) => "cmd.tx_pos_dup",
+                (TransformOperation::RotateQuarter { .. }, false) => "cmd.tx_rot",
+                (TransformOperation::RotateQuarter { .. }, true) => "cmd.tx_rot_dup",
+                (TransformOperation::ScaleMirror { .. }, false) => "cmd.tx_scale",
+                (TransformOperation::ScaleMirror { .. }, true) => "cmd.tx_scale_dup",
+                (TransformOperation::Size { .. }, false) => "cmd.tx_size",
+                (TransformOperation::Size { .. }, true) => "cmd.tx_size_dup",
             },
-            Self::ApplyLayerCrop { .. } => "Crop Foto",
-            Self::ResetLayerCrop { .. } => "Reset Crop Foto",
-            Self::SetLayerColorAdjustments { .. } => "Ubah Kecerahan & Warna",
-            Self::AddTextLayer { .. } => "Tambah Layer Teks",
-            Self::UpdateTextLayer { .. } => "Edit Layer Teks",
-            Self::ApplyShelfAutoLayout { .. } => "Susun Otomatis Layer",
-            Self::ApplyGridRepeatLayer { .. } => "Perbanyak Grid Foto",
-            Self::AppendGridCopies { .. } => "Lanjut Duplikat di Ruang Kosong",
-            Self::SetCutMarks(_) => "Ubah Garis Potong",
-            Self::AddPlaceholderLayers { .. } => "Tambah Placeholder Foto",
-            Self::FillPlaceholderWithImage { .. } => "Isi Placeholder dengan Foto",
-            Self::ClearLayerToPlaceholder { .. } => "Kosongkan Jadi Placeholder",
-            Self::AddGuide { .. } => "Tambah Guideline",
-            Self::MoveGuide { .. } => "Geser Guideline",
-            Self::RemoveGuide { .. } => "Hapus Guideline",
-            Self::ClearAllGuides => "Hapus Semua Guideline",
+            Self::ApplyLayerCrop { .. } => "cmd.apply_crop",
+            Self::ResetLayerCrop { .. } => "cmd.reset_crop",
+            Self::SetLayerColorAdjustments { .. } => "cmd.set_color",
+            Self::AddTextLayer { .. } => "cmd.add_text",
+            Self::UpdateTextLayer { .. } => "cmd.edit_text",
+            Self::ApplyShelfAutoLayout { .. } => "cmd.auto_layout",
+            Self::ApplyGridRepeatLayer { .. } => "cmd.grid_repeat",
+            Self::AppendGridCopies { .. } => "cmd.append_grid",
+            Self::SetCutMarks(_) => "cmd.set_cut_marks",
+            Self::AddPlaceholderLayers { .. } => "cmd.add_placeholder",
+            Self::FillPlaceholderWithImage { .. } => "cmd.fill_placeholder",
+            Self::ClearLayerToPlaceholder { .. } => "cmd.clear_placeholder",
+            Self::RegisterImageAssets { .. } => "cmd.reg_assets",
+            Self::FillPlaceholderWithAsset { .. } => "cmd.fill_from_asset",
+            Self::AutoFillPlaceholdersWithAsset { .. } => "cmd.autofill_assets",
+            Self::AddImageLayerFromAsset { .. } => "cmd.add_from_asset",
+            Self::RemoveUnusedAsset { .. } => "cmd.remove_asset",
+            Self::AddGuide { .. } => "cmd.add_guide",
+            Self::MoveGuide { .. } => "cmd.move_guide",
+            Self::RemoveGuide { .. } => "cmd.remove_guide",
+            Self::ClearAllGuides => "cmd.clear_guides",
         }
     }
 }
@@ -320,16 +349,28 @@ impl CommandManager {
         self.current_revision != self.saved_revision
     }
 
-    /// Nama aksi yang akan dibatalkan jika Undo ditekan.
+    /// Kunci i18n aksi yang akan dibatalkan jika Undo ditekan.
     #[must_use]
-    pub fn undo_label(&self) -> Option<&'static str> {
+    pub fn undo_label_key(&self) -> Option<&'static str> {
         self.undo_stack.last().map(|e| e.label)
     }
 
-    /// Nama aksi yang akan diulangi jika Redo ditekan.
+    /// Nama aksi yang akan dibatalkan jika Undo ditekan (sesuai bahasa aktif).
     #[must_use]
-    pub fn redo_label(&self) -> Option<&'static str> {
+    pub fn undo_label(&self) -> Option<String> {
+        self.undo_label_key().map(crate::core::i18n::tr)
+    }
+
+    /// Kunci i18n aksi yang akan diulangi jika Redo ditekan.
+    #[must_use]
+    pub fn redo_label_key(&self) -> Option<&'static str> {
         self.redo_stack.last().map(|e| e.label)
+    }
+
+    /// Nama aksi yang akan diulangi jika Redo ditekan (sesuai bahasa aktif).
+    #[must_use]
+    pub fn redo_label(&self) -> Option<String> {
+        self.redo_label_key().map(crate::core::i18n::tr)
     }
 
     fn alloc_revision(&mut self) -> u64 {
@@ -616,7 +657,11 @@ impl CommandManager {
                     cloned.visible = true;
                     cloned.x_mm += 5.0;
                     cloned.y_mm += 5.0;
-                    cloned.name = format!("{} (Duplikat)", cloned.name);
+                    cloned.name = format!(
+                        "{} ({})",
+                        cloned.name,
+                        crate::core::i18n::tr("layer.default.copy_suffix")
+                    );
                     document.layers.push(cloned);
                     new_ids.push(new_id);
                 }
@@ -1271,7 +1316,11 @@ impl CommandManager {
                     let name = if positions_mm.len() == 1 && existing_count == 0 {
                         format!("Slot {clean_label}")
                     } else {
-                        format!("Slot {clean_label} #{}", existing_count + idx + 1)
+                        format!(
+                            "{} {clean_label} #{}",
+                            crate::core::i18n::tr("layer.default.slot"),
+                            existing_count + idx + 1
+                        )
                     };
                     document.layers.push(Layer {
                         id: layer_id,
@@ -1383,7 +1432,10 @@ impl CommandManager {
                 layer.kind = LayerKind::Placeholder {
                     preset_label: clean_label.clone(),
                 };
-                layer.name = format!("Slot {clean_label}");
+                layer.name = format!(
+                    "{} {clean_label}",
+                    crate::core::i18n::tr("layer.default.slot")
+                );
                 layer.crop = CropRect::full();
                 layer.color = ColorAdjustments::neutral();
                 layer.rotation_quarter %= 4;
@@ -1391,6 +1443,198 @@ impl CommandManager {
                 layer.flip_v = false;
 
                 Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::RegisterImageAssets { items } => {
+                if items.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                for item in items {
+                    let already_exists = match &item.origin {
+                        ImageOrigin::FilePath(path) => document.assets.values().any(|existing| {
+                            matches!(&existing.origin, ImageOrigin::FilePath(p) if p == path)
+                        }),
+                        ImageOrigin::EmbeddedPng(_) => false,
+                    };
+                    if already_exists {
+                        continue;
+                    }
+                    let asset_id = document.alloc_asset_id();
+                    document.assets.insert(
+                        asset_id,
+                        ImageAsset {
+                            id: asset_id,
+                            origin: item.origin,
+                            original_width_px: item.original_width_px,
+                            original_height_px: item.original_height_px,
+                            preview: Some(item.preview),
+                        },
+                    );
+                }
+
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::FillPlaceholderWithAsset {
+                target_layer_id,
+                asset_id,
+                asset_rotation_quarter,
+            } => {
+                let Some(idx) = document.layer_index(target_layer_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                if document.layers[idx].locked {
+                    return Err(DocumentError::LayerLocked);
+                }
+                if matches!(document.layers[idx].kind, LayerKind::Text(_)) {
+                    return Err(DocumentError::LayerNotFound);
+                }
+                let Some(asset) = document.assets.get(&asset_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                let orig_w = asset.original_width_px;
+                let orig_h = asset.original_height_px;
+                let asset_name = asset.display_name();
+
+                self.record_before_mutation(document.clone(), label);
+
+                apply_asset_to_slot_layer(
+                    &mut document.layers[idx],
+                    asset_id,
+                    &asset_name,
+                    orig_w,
+                    orig_h,
+                    asset_rotation_quarter,
+                );
+
+                Ok(CommandOutcome::single(label, target_layer_id))
+            }
+            DocumentCommand::AutoFillPlaceholdersWithAsset {
+                asset_id,
+                asset_rotation_quarter,
+                count,
+            } => {
+                if count == 0 {
+                    return Ok(CommandOutcome::none(label));
+                }
+                let Some(asset) = document.assets.get(&asset_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                let orig_w = asset.original_width_px;
+                let orig_h = asset.original_height_px;
+                let asset_name = asset.display_name();
+
+                // Urutkan Placeholder kosong dari atas ke bawah, lalu kiri ke kanan agar pengisian terasa alami.
+                let mut empty_slots: Vec<(usize, f64, f64)> = document
+                    .layers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.visible && !l.locked && l.is_placeholder())
+                    .map(|(i, l)| (i, l.y_mm, l.x_mm))
+                    .collect();
+                empty_slots.sort_by(|a, b| {
+                    let y_cmp = a.1.total_cmp(&b.1);
+                    if (a.1 - b.1).abs() < 2.0 {
+                        a.2.total_cmp(&b.2)
+                    } else {
+                        y_cmp
+                    }
+                });
+                empty_slots.truncate(count);
+
+                if empty_slots.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+
+                self.record_before_mutation(document.clone(), label);
+
+                let mut filled_ids = Vec::with_capacity(empty_slots.len());
+                for (idx, _, _) in empty_slots {
+                    apply_asset_to_slot_layer(
+                        &mut document.layers[idx],
+                        asset_id,
+                        &asset_name,
+                        orig_w,
+                        orig_h,
+                        asset_rotation_quarter,
+                    );
+                    filled_ids.push(document.layers[idx].id);
+                }
+
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: filled_ids,
+                })
+            }
+            DocumentCommand::AddImageLayerFromAsset {
+                asset_id,
+                asset_rotation_quarter,
+                anchor_center_mm,
+            } => {
+                let Some(asset) = document.assets.get(&asset_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                let orig_w = asset.original_width_px;
+                let orig_h = asset.original_height_px;
+                let asset_name = asset.display_name();
+
+                self.record_before_mutation(document.clone(), label);
+
+                let rot = asset_rotation_quarter % 4;
+                let (eff_w_px, eff_h_px) = if rot % 2 == 1 {
+                    (orig_h, orig_w)
+                } else {
+                    (orig_w, orig_h)
+                };
+                let doc_w = document.width_mm();
+                let doc_h = document.height_mm();
+                let area = document.printable_area_mm();
+                let dpi = document.settings.dpi;
+
+                let (x_mm, y_mm, width_mm, height_mm) = compute_initial_layer_rect_mm(
+                    eff_w_px,
+                    eff_h_px,
+                    doc_w,
+                    doc_h,
+                    area,
+                    dpi,
+                    anchor_center_mm,
+                );
+                let layer_id = document.alloc_layer_id();
+                document.layers.push(Layer {
+                    id: layer_id,
+                    name: asset_name,
+                    kind: LayerKind::Image { asset_id },
+                    visible: true,
+                    locked: false,
+                    keep_aspect_ratio: true,
+                    x_mm,
+                    y_mm,
+                    width_mm,
+                    height_mm,
+                    crop: CropRect::full(),
+                    color: ColorAdjustments::neutral(),
+                    rotation_quarter: rot,
+                    flip_h: false,
+                    flip_v: false,
+                });
+
+                Ok(CommandOutcome::single(label, layer_id))
+            }
+            DocumentCommand::RemoveUnusedAsset { asset_id } => {
+                if !document.assets.contains_key(&asset_id) {
+                    return Ok(CommandOutcome::none(label));
+                }
+                let in_use = document
+                    .layers
+                    .iter()
+                    .any(|l| l.image_asset_id() == Some(asset_id));
+                if in_use {
+                    return Err(DocumentError::LayerLocked);
+                }
+                self.record_before_mutation(document.clone(), label);
+                document.assets.remove(&asset_id);
+                Ok(CommandOutcome::none(label))
             }
             DocumentCommand::AddGuide {
                 orientation,
@@ -1507,6 +1751,40 @@ fn strip_copy_number_suffix(name: &str) -> &str {
     }
 }
 
+/// Menerapkan satu aset foto ke bingkai Placeholder (atau mengganti foto pada slot terisi),
+/// otomatis menyesuaikan rotasi Placeholder + rotasi kartu aset serta crop Cover proporsional.
+fn apply_asset_to_slot_layer(
+    layer: &mut Layer,
+    asset_id: ImageAssetId,
+    asset_name: &str,
+    orig_w: u32,
+    orig_h: u32,
+    asset_rotation_quarter: u8,
+) {
+    let slot_w = layer.width_mm;
+    let slot_h = layer.height_mm;
+    let slot_rot = layer.rotation_quarter % 4;
+    let total_rot = (slot_rot + (asset_rotation_quarter % 4)) % 4;
+    let preset_tag = layer.placeholder_label().map(str::to_owned);
+
+    let (crop_target_w, crop_target_h) = if total_rot % 2 == 1 {
+        (slot_h, slot_w)
+    } else {
+        (slot_w, slot_h)
+    };
+    let cover_crop = compute_cover_crop_rect(orig_w, orig_h, crop_target_w, crop_target_h);
+
+    layer.kind = LayerKind::Image { asset_id };
+    layer.crop = cover_crop;
+    layer.color = ColorAdjustments::neutral();
+    layer.rotation_quarter = total_rot;
+    layer.keep_aspect_ratio = true;
+    layer.name = match preset_tag {
+        Some(tag) => format!("{asset_name} ({tag})"),
+        None => asset_name.to_owned(),
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1546,7 +1824,7 @@ mod tests {
         assert_eq!(
             hasil,
             Ok(CommandOutcome {
-                label: "Buat Dokumen Baru",
+                label: "cmd.new_doc",
                 focus_layers: Vec::new(),
             })
         );
@@ -1596,11 +1874,11 @@ mod tests {
         assert_eq!(doc.settings.preset, PaperPreset::F4);
         assert!(manager.can_undo());
 
-        assert_eq!(manager.undo(&mut doc), Some("Ubah Pengaturan Dokumen"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.update_doc"));
         assert_eq!(doc.settings.preset, PaperPreset::A4);
         assert!(manager.can_redo());
 
-        assert_eq!(manager.redo(&mut doc), Some("Ubah Pengaturan Dokumen"));
+        assert_eq!(manager.redo(&mut doc), Some("cmd.update_doc"));
         assert_eq!(doc.settings, ubah);
     }
 
@@ -1671,7 +1949,7 @@ mod tests {
             .expect("hapus harus sukses");
         assert_eq!(doc.layers.len(), 1);
 
-        assert_eq!(manager.undo(&mut doc), Some("Hapus Layer"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.remove_layers"));
         assert_eq!(doc.layers.len(), 2);
     }
 
@@ -1769,11 +2047,11 @@ mod tests {
         assert!(doc.layers[0].crop.is_full());
 
         // Undo mengembalikan hasil crop
-        assert_eq!(manager.undo(&mut doc), Some("Reset Crop Foto"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.reset_crop"));
         assert_eq!(doc.layers[0].crop, crop_baru);
 
         // Undo lagi mengembalikan foto utuh awal
-        assert_eq!(manager.undo(&mut doc), Some("Crop Foto"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.apply_crop"));
         assert!(doc.layers[0].crop.is_full());
     }
 
@@ -1810,10 +2088,10 @@ mod tests {
             .expect("ubah warna harus sukses");
         assert_eq!(doc.layers[0].color, warna);
 
-        assert_eq!(manager.undo(&mut doc), Some("Ubah Kecerahan & Warna"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.set_color"));
         assert!(doc.layers[0].color.is_neutral());
 
-        assert_eq!(manager.redo(&mut doc), Some("Ubah Kecerahan & Warna"));
+        assert_eq!(manager.redo(&mut doc), Some("cmd.set_color"));
         assert_eq!(doc.settings.preset, PaperPreset::A4);
         assert_eq!(doc.layers[0].color, warna);
     }
@@ -1863,7 +2141,7 @@ mod tests {
             .expect("edit teks harus sukses");
         assert_eq!(doc.layers[0].name, "Studio DM");
 
-        assert_eq!(manager.undo(&mut doc), Some("Edit Layer Teks"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.edit_text"));
         assert_eq!(doc.layers[0].name, "Wisuda 2026");
     }
 
@@ -1872,7 +2150,7 @@ mod tests {
         let mut doc = Document::default();
         let mut manager = CommandManager::default();
         assert!(!manager.is_dirty());
-        assert_eq!(manager.undo_label(), None);
+        assert_eq!(manager.undo_label_key(), None);
 
         manager
             .execute(
@@ -1887,19 +2165,19 @@ mod tests {
             )
             .expect("tambah teks harus sukses");
         assert!(manager.is_dirty());
-        assert_eq!(manager.undo_label(), Some("Tambah Layer Teks"));
+        assert_eq!(manager.undo_label_key(), Some("cmd.add_text"));
 
         // Tandai disimpan -> tidak dirty
         manager.mark_saved();
         assert!(!manager.is_dirty());
 
         // Undo menjauh dari titik simpan -> dirty lagi
-        assert_eq!(manager.undo(&mut doc), Some("Tambah Layer Teks"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.add_text"));
         assert!(manager.is_dirty());
-        assert_eq!(manager.redo_label(), Some("Tambah Layer Teks"));
+        assert_eq!(manager.redo_label_key(), Some("cmd.add_text"));
 
         // Redo kembali tepat ke titik simpan -> bersih kembali!
-        assert_eq!(manager.redo(&mut doc), Some("Tambah Layer Teks"));
+        assert_eq!(manager.redo(&mut doc), Some("cmd.add_text"));
         assert!(!manager.is_dirty());
     }
 
@@ -1945,7 +2223,7 @@ mod tests {
             .expect("hapus banyak layer harus sukses");
         assert!(doc.layers.is_empty());
 
-        assert_eq!(manager.undo(&mut doc), Some("Hapus Layer"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.remove_layers"));
         assert_eq!(doc.layers.len(), 2);
     }
 
@@ -1999,7 +2277,7 @@ mod tests {
         assert!((doc.layers[0].y_mm + doc.layers[0].height_mm / 2.0 - cy_awal).abs() < 1e-6);
 
         // Undo putar -> kembali ke kondisi sebelum putar
-        assert_eq!(manager.undo(&mut doc), Some("Putar 90° Kanan"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.rotate_cw"));
         assert_eq!(doc.layers[0].rotation_quarter, 0);
         assert!(doc.layers[0].flip_h);
         assert!((doc.layers[0].width_mm - w_awal).abs() < 1e-6);
@@ -2052,9 +2330,9 @@ mod tests {
             .expect("kosongkan ke placeholder harus sukses");
         assert!(doc.layers[0].is_placeholder());
 
-        assert_eq!(manager.undo(&mut doc), Some("Kosongkan Jadi Placeholder"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.clear_placeholder"));
         assert!(doc.layers[0].is_image());
-        assert_eq!(manager.undo(&mut doc), Some("Isi Placeholder dengan Foto"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.fill_placeholder"));
         assert!(doc.layers[0].is_placeholder());
     }
 
@@ -2159,19 +2437,19 @@ mod tests {
         assert_eq!(order2, vec![c, a, b, d]);
 
         // 3) Undo mengembalikan tepat ke [b, c, d, a], Undo lagi ke [a, b, c, d]
-        assert_eq!(manager.undo(&mut doc), Some("Geser Urutan Layer"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.reorder_layers"));
         assert_eq!(
             doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(),
             vec![b, c, d, a]
         );
-        assert_eq!(manager.undo(&mut doc), Some("Geser Urutan Layer"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.reorder_layers"));
         assert_eq!(
             doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(),
             vec![a, b, c, d]
         );
 
         // 4) Redo mengembalikan ke [b, c, d, a]
-        assert_eq!(manager.redo(&mut doc), Some("Geser Urutan Layer"));
+        assert_eq!(manager.redo(&mut doc), Some("cmd.reorder_layers"));
         assert_eq!(
             doc.layers.iter().map(|l| l.id).collect::<Vec<_>>(),
             vec![b, c, d, a]
@@ -2218,7 +2496,7 @@ mod tests {
         // Fokus berpindah ke salinan terakhir agar klik Apply berikutnya langsung melanjutkan deret!
         assert_eq!(out.focus_layers[0], doc.layers[3].id);
 
-        assert_eq!(manager.undo(&mut doc), Some("Gandakan Posisi"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.tx_pos_dup"));
         assert_eq!(doc.layers.len(), 1);
     }
 
@@ -2259,7 +2537,7 @@ mod tests {
             .expect("geser guideline harus sukses");
         assert!((doc.guides[0].position_mm - 120.0).abs() < 1e-6);
 
-        assert_eq!(manager.undo(&mut doc), Some("Geser Guideline"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.move_guide"));
         assert!((doc.guides[0].position_mm - 105.0).abs() < 1e-6);
 
         manager
@@ -2275,7 +2553,137 @@ mod tests {
             .expect("hapus semua guideline harus sukses");
         assert!(doc.guides.is_empty());
 
-        assert_eq!(manager.undo(&mut doc), Some("Hapus Semua Guideline"));
+        assert_eq!(manager.undo(&mut doc), Some("cmd.clear_guides"));
         assert_eq!(doc.guides.len(), 1);
+    }
+
+    #[test]
+    fn isi_placeholder_dari_baki_aset_otomatis_mengikuti_rotasi_90_derajat() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        // Daftarkan foto potret 3:4 ke baki aset tanpa menambah layer
+        let mut item = dummy_loaded_image("pas_foto.jpg", 300, 400);
+        item.origin = ImageOrigin::FilePath(std::path::PathBuf::from("pas_foto.jpg"));
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RegisterImageAssets { items: vec![item] },
+            )
+            .expect("register aset harus sukses");
+        assert!(doc.layers.is_empty());
+        assert_eq!(doc.assets.len(), 1);
+        let asset_id = *doc.assets.keys().next().expect("harus ada 1 aset");
+
+        // Buat Placeholder 3×4 cm lalu putar 90° ke kanan (sehingga 40 × 30 mm, rotation_quarter = 1)
+        let add_out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "3×4 cm".to_owned(),
+                    width_mm: 30.0,
+                    height_mm: 40.0,
+                    positions_mm: vec![(10.0, 10.0)],
+                },
+            )
+            .expect("tambah placeholder harus sukses");
+        let slot_id = add_out.focus_layers[0];
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RotateLayers {
+                    layer_ids: vec![slot_id],
+                    quarter_cw: 1,
+                },
+            )
+            .expect("putar placeholder 90° harus sukses");
+        assert_eq!(doc.layers[0].rotation_quarter, 1);
+
+        // Seret aset ke placeholder terrotasi -> foto ikut miring 90° dan tidak terpotong (crop penuh)
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::FillPlaceholderWithAsset {
+                    target_layer_id: slot_id,
+                    asset_id,
+                    asset_rotation_quarter: 0,
+                },
+            )
+            .expect("isi slot dari aset harus sukses");
+        assert_eq!(doc.layers[0].image_asset_id(), Some(asset_id));
+        assert_eq!(doc.layers[0].rotation_quarter, 1);
+        assert!((doc.layers[0].crop.width - 1.0).abs() < 1e-4);
+        assert!((doc.layers[0].crop.height - 1.0).abs() < 1e-4);
+
+        // Undo mengembalikan ke placeholder kosong
+        assert_eq!(manager.undo(&mut doc), Some("cmd.fill_from_asset"));
+        assert!(doc.layers[0].is_placeholder());
+    }
+
+    #[test]
+    fn auto_fill_mengisi_sejumlah_qty_dan_mendukung_undo_1_langkah() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RegisterImageAssets {
+                    items: vec![dummy_loaded_image("siswa.jpg", 600, 800)],
+                },
+            )
+            .expect("register aset harus sukses");
+        let asset_id = *doc.assets.keys().next().expect("harus ada 1 aset");
+
+        // Buat 4 slot placeholder kosong
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "3×4 cm".to_owned(),
+                    width_mm: 30.0,
+                    height_mm: 40.0,
+                    positions_mm: vec![(10.0, 10.0), (45.0, 10.0), (10.0, 55.0), (45.0, 55.0)],
+                },
+            )
+            .expect("tambah 4 placeholder harus sukses");
+
+        // Auto-Fill sebanyak Qty = 3 -> 3 slot terisi, 1 slot tetap kosong, semua pakai asset_id sama
+        let out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AutoFillPlaceholdersWithAsset {
+                    asset_id,
+                    asset_rotation_quarter: 0,
+                    count: 3,
+                },
+            )
+            .expect("auto-fill harus sukses");
+        assert_eq!(out.focus_layers.len(), 3);
+        let filled = doc
+            .layers
+            .iter()
+            .filter(|l| l.image_asset_id() == Some(asset_id))
+            .count();
+        let empty = doc.layers.iter().filter(|l| l.is_placeholder()).count();
+        assert_eq!(filled, 3);
+        assert_eq!(empty, 1);
+
+        // Aset yang sedang dipakai tidak boleh dihapus
+        assert!(
+            manager
+                .execute(&mut doc, DocumentCommand::RemoveUnusedAsset { asset_id })
+                .is_err()
+        );
+
+        // 1 kali Undo mengosongkan kembali ketiga slot sekaligus
+        assert_eq!(manager.undo(&mut doc), Some("cmd.autofill_assets"));
+        assert_eq!(doc.layers.iter().filter(|l| l.is_placeholder()).count(), 4);
+
+        // Sekarang tidak dipakai -> boleh dihapus dari baki
+        manager
+            .execute(&mut doc, DocumentCommand::RemoveUnusedAsset { asset_id })
+            .expect("hapus aset tidak terpakai harus sukses");
+        assert!(doc.assets.is_empty());
     }
 }

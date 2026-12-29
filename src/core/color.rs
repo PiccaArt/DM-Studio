@@ -362,14 +362,15 @@ impl HarmonyRule {
     ];
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> String {
+        use crate::core::i18n::tr;
         match self {
-            Self::Complementary => "Komplementer (2 Warna)",
-            Self::Analogous => "Analog (3 Warna)",
-            Self::Triadic => "Triadik (3 Warna)",
-            Self::SplitComplementary => "Split-Komplementer (3 Warna)",
-            Self::Tetrad => "Tetrad / Persegi (4 Warna)",
-            Self::Monochromatic => "Monokromatik (4 Nuansa)",
+            Self::Complementary => tr("cp.harmony.complementary"),
+            Self::Analogous => tr("cp.harmony.analogous"),
+            Self::Triadic => tr("cp.harmony.triadic"),
+            Self::SplitComplementary => tr("cp.harmony.split_comp"),
+            Self::Tetrad => tr("cp.harmony.tetrad"),
+            Self::Monochromatic => tr("cp.harmony.monochromatic"),
         }
     }
 

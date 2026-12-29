@@ -8,15 +8,146 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use crate::core::document::{CutMarksStyle, Document};
+use crate::core::i18n::tr;
+
+/// Status real-time printer dari Windows PnP (`Present`) & Windows Print Spooler (`PRINTER_INFO_2W`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PrinterStatus {
+    /// Printer aktif, terhubung, dan siap menerima cetak (`Ready`).
+    Ready,
+    /// Printer terhubung dalam mode siaga / hemat daya (`Idle` / `Waiting` / `PowerSave`).
+    Idle,
+    /// Printer fisik mati atau kabel terlepas (`Not connected` di Windows PnP).
+    NotConnected,
+    /// Printer disetel *Use Printer Offline* atau tidak dapat dijangkau Spooler (`Offline`).
+    Offline,
+    /// Antrean printer sedang dijeda (`Paused`).
+    Paused,
+    /// Printer sedang sibuk mencetak (`Printing`).
+    Printing { jobs: u32 },
+    /// Kertas macet (`Paper Jam`).
+    PaperJam,
+    /// Kertas habis (`Paper Out`).
+    PaperOut,
+    /// Penutup printer terbuka (`Door Open`).
+    DoorOpen,
+    /// Tinta atau toner habis (`No Toner`).
+    NoToner,
+    /// Kendala umum printer (`Error`).
+    Error,
+    /// Status belum diketahui / tidak ada printer terpilih.
+    #[default]
+    Unknown,
+}
+
+impl PrinterStatus {
+    /// Mengembalikan `true` jika printer sedang tidak terhubung atau offline.
+    #[must_use]
+    pub const fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Offline | Self::NotConnected)
+    }
+
+    /// Label terjemahan sesuai bahasa aktif (`ID` / `EN` / `KR` / `CHN`).
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Ready => tr("print.status.ready"),
+            Self::Idle => tr("print.status.idle"),
+            Self::NotConnected => tr("print.status.not_connected"),
+            Self::Offline => tr("print.status.offline"),
+            Self::Paused => tr("print.status.paused"),
+            Self::Printing { jobs } if *jobs > 0 => {
+                format!("{} ({jobs})", tr("print.status.printing"))
+            }
+            Self::Printing { .. } => tr("print.status.printing"),
+            Self::PaperJam => tr("print.status.paper_jam"),
+            Self::PaperOut => tr("print.status.paper_out"),
+            Self::DoorOpen => tr("print.status.door_open"),
+            Self::NoToner => tr("print.status.no_toner"),
+            Self::Error => tr("print.status.error"),
+            Self::Unknown => tr("print.status.unknown"),
+        }
+    }
+}
+
+/// Mengklasifikasikan bitflag `Attributes`, `Status`, dan jumlah antrean `cJobs` dari `PRINTER_INFO_2W`.
+#[must_use]
+pub fn classify_win32_printer_status(attributes: u32, status: u32, jobs: u32) -> PrinterStatus {
+    const ATTR_WORK_OFFLINE: u32 = 0x0000_0400;
+    const ST_PAUSED: u32 = 0x0000_0001;
+    const ST_ERROR: u32 = 0x0000_0002;
+    const ST_PAPER_JAM: u32 = 0x0000_0008;
+    const ST_PAPER_OUT: u32 = 0x0000_0010;
+    const ST_OFFLINE: u32 = 0x0000_0080;
+    const ST_BUSY: u32 = 0x0000_0200;
+    const ST_PRINTING: u32 = 0x0000_0400;
+    const ST_NOT_AVAILABLE: u32 = 0x0000_1000;
+    const ST_WAITING: u32 = 0x0000_2000;
+    const ST_PROCESSING: u32 = 0x0000_4000;
+    const ST_NO_TONER: u32 = 0x0004_0000;
+    const ST_USER_INTERVENTION: u32 = 0x0010_0000;
+    const ST_DOOR_OPEN: u32 = 0x0040_0000;
+    const ST_POWER_SAVE: u32 = 0x0100_0000;
+
+    if (attributes & ATTR_WORK_OFFLINE) != 0
+        || (status & ST_OFFLINE) != 0
+        || (status & ST_NOT_AVAILABLE) != 0
+    {
+        return PrinterStatus::Offline;
+    }
+    if (status & ST_PAPER_JAM) != 0 {
+        return PrinterStatus::PaperJam;
+    }
+    if (status & ST_PAPER_OUT) != 0 {
+        return PrinterStatus::PaperOut;
+    }
+    if (status & ST_DOOR_OPEN) != 0 {
+        return PrinterStatus::DoorOpen;
+    }
+    if (status & ST_NO_TONER) != 0 {
+        return PrinterStatus::NoToner;
+    }
+    if (status & (ST_ERROR | ST_USER_INTERVENTION)) != 0 {
+        return PrinterStatus::Error;
+    }
+    if (status & ST_PAUSED) != 0 {
+        return PrinterStatus::Paused;
+    }
+    if (status & (ST_PRINTING | ST_BUSY | ST_PROCESSING)) != 0 || jobs > 0 {
+        return PrinterStatus::Printing { jobs };
+    }
+    if (status & (ST_WAITING | ST_POWER_SAVE)) != 0 {
+        return PrinterStatus::Idle;
+    }
+    PrinterStatus::Ready
+}
+
+/// Membaca status real-time printer (Siap / Offline / Dijeda / Mencetak / Error) langsung dari Windows Spooler.
+#[must_use]
+pub fn query_printer_status(printer_name: &str) -> PrinterStatus {
+    if printer_name.trim().is_empty() {
+        return PrinterStatus::Unknown;
+    }
+    #[cfg(windows)]
+    {
+        win32_impl::query_printer_status(printer_name)
+    }
+    #[cfg(not(windows))]
+    {
+        PrinterStatus::Unknown
+    }
+}
 
 /// Mode penskalaan halaman saat dicetak ke printer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum PrintScaleMode {
     /// Ukuran asli 100% sesuai milimeter dokumen (wajib untuk pas foto & cetak ukuran presisi).
     #[default]
     ActualSize100,
     /// Otomatis diskalakan agar seluruh halaman dokumen muat di area cetak printer.
     FitPrintableArea,
+    /// Skala persentase kustom (misalnya `95.0` untuk 95%).
+    CustomPercent(f64),
 }
 
 /// Posisi dokumen di atas kertas fisik printer.
@@ -24,7 +155,10 @@ pub enum PrintScaleMode {
 pub enum PrintPositionMode {
     #[default]
     CenterOnPaper,
+    #[allow(dead_code)]
     TopLeft,
+    /// Jangkar 9 titik `(kolom 0..=2, baris 0..=2)` terhadap kertas fisik / area cetak.
+    Anchor(u8, u8),
 }
 
 /// Informasi fisik kertas & margin mekanis dari driver printer Windows terpilih.
@@ -67,6 +201,7 @@ impl PrinterPaperInfo {
     }
 
     /// Apakah ukuran dokumen melebihi ukuran kertas fisik yang sedang aktif di printer (> 1 mm).
+    #[allow(dead_code)]
     #[must_use]
     pub fn document_exceeds_paper(&self, doc_w_mm: f64, doc_h_mm: f64) -> bool {
         doc_w_mm > self.paper_width_mm + 1.0 || doc_h_mm > self.paper_height_mm + 1.0
@@ -134,24 +269,39 @@ pub fn compute_print_placement_mm(
             let sy = paper.printable_height_mm.max(1.0) / safe_doc_h;
             sx.min(sy).max(0.01)
         }
+        PrintScaleMode::CustomPercent(pct) => (pct.clamp(10.0, 400.0)) / 100.0,
     };
 
     let rendered_width_mm = safe_doc_w * scale;
     let rendered_height_mm = safe_doc_h * scale;
 
-    let (base_x, base_y) = match (options.scale_mode, options.position_mode) {
-        (PrintScaleMode::ActualSize100, PrintPositionMode::CenterOnPaper) => (
-            (paper.paper_width_mm - rendered_width_mm) / 2.0,
-            (paper.paper_height_mm - rendered_height_mm) / 2.0,
+    let (area_x, area_y, area_w, area_h) = match options.scale_mode {
+        PrintScaleMode::FitPrintableArea => (
+            paper.printable_offset_x_mm,
+            paper.printable_offset_y_mm,
+            paper.printable_width_mm,
+            paper.printable_height_mm,
         ),
-        (PrintScaleMode::ActualSize100, PrintPositionMode::TopLeft) => (0.0, 0.0),
-        (PrintScaleMode::FitPrintableArea, PrintPositionMode::CenterOnPaper) => (
-            paper.printable_offset_x_mm + (paper.printable_width_mm - rendered_width_mm) / 2.0,
-            paper.printable_offset_y_mm + (paper.printable_height_mm - rendered_height_mm) / 2.0,
-        ),
-        (PrintScaleMode::FitPrintableArea, PrintPositionMode::TopLeft) => {
-            (paper.printable_offset_x_mm, paper.printable_offset_y_mm)
+        PrintScaleMode::ActualSize100 | PrintScaleMode::CustomPercent(_) => {
+            (0.0, 0.0, paper.paper_width_mm, paper.paper_height_mm)
         }
+    };
+
+    let (col, row) = match options.position_mode {
+        PrintPositionMode::CenterOnPaper => (1_u8, 1_u8),
+        PrintPositionMode::TopLeft => (0_u8, 0_u8),
+        PrintPositionMode::Anchor(c, r) => (c.min(2), r.min(2)),
+    };
+
+    let base_x = match col {
+        0 => area_x,
+        2 => area_x + (area_w - rendered_width_mm),
+        _ => area_x + (area_w - rendered_width_mm) / 2.0,
+    };
+    let base_y = match row {
+        0 => area_y,
+        2 => area_y + (area_h - rendered_height_mm),
+        _ => area_y + (area_h - rendered_height_mm) / 2.0,
     };
 
     PrintPlacementMm {
@@ -161,6 +311,46 @@ pub fn compute_print_placement_mm(
         rendered_width_mm,
         rendered_height_mm,
     }
+}
+
+/// Mengecek apakah ada objek cetak aktif (foto/teks) yang masuk ke area margin tidak-tercetak
+/// printer sehingga berisiko terpotong saat dicetak.
+#[must_use]
+pub fn artwork_reaches_unprintable_margin(
+    document: &Document,
+    paper: &PrinterPaperInfo,
+    placement: &PrintPlacementMm,
+) -> bool {
+    let p_left = paper.printable_offset_x_mm;
+    let p_top = paper.printable_offset_y_mm;
+    let p_right = paper.printable_offset_x_mm + paper.printable_width_mm;
+    let p_bottom = paper.printable_offset_y_mm + paper.printable_height_mm;
+    const EPS: f64 = 0.4;
+
+    let mut has_printable_layer = false;
+    for layer in &document.layers {
+        if !layer.visible || layer.is_placeholder() {
+            continue;
+        }
+        has_printable_layer = true;
+        let lx1 = placement.origin_x_mm + layer.x_mm * placement.scale;
+        let ly1 = placement.origin_y_mm + layer.y_mm * placement.scale;
+        let lx2 = lx1 + layer.width_mm * placement.scale;
+        let ly2 = ly1 + layer.height_mm * placement.scale;
+        if lx1 < p_left - EPS || ly1 < p_top - EPS || lx2 > p_right + EPS || ly2 > p_bottom + EPS {
+            return true;
+        }
+    }
+
+    if !has_printable_layer {
+        // Jika belum ada foto/teks, cek apakah pergeseran dokumen melewati kertas fisik
+        return placement.origin_x_mm < -EPS
+            || placement.origin_y_mm < -EPS
+            || placement.origin_x_mm + placement.rendered_width_mm > paper.paper_width_mm + EPS
+            || placement.origin_y_mm + placement.rendered_height_mm > paper.paper_height_mm + EPS;
+    }
+
+    false
 }
 
 /// Hasil pengiriman pekerjaan cetak dari thread latar belakang.
@@ -376,14 +566,18 @@ mod win32_impl {
         TA_LEFT, TA_RIGHT, TA_TOP, TRANSPARENT, TextOutW, VERTRES,
     };
     use windows_sys::Win32::Graphics::Printing::{
-        ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
-        PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
+        ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, GetPrinterW,
+        OpenPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE,
+        PRINTER_INFO_4W,
     };
     use windows_sys::Win32::Storage::Xps::{
         AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage,
     };
 
-    use super::{PrintJobOptions, PrintPlacementMm, PrinterPaperInfo, compute_print_placement_mm};
+    use super::{
+        PrintJobOptions, PrintPlacementMm, PrinterPaperInfo, PrinterStatus,
+        classify_win32_printer_status, compute_print_placement_mm,
+    };
     use crate::core::color::apply_color_adjustments_rgba;
     use crate::core::crop::CropRect;
     use crate::core::document::{CutMarksStyle, Document, LayerKind};
@@ -560,6 +754,230 @@ mod win32_impl {
             DeleteDC(hdc);
         }
         Ok(info)
+    }
+
+    /// GUID kelas PnP `PrintQueue` (`{1ed2bbf9-11f0-4084-b21f-ad83a8e6dcdc}`) yang dipakai Windows 10/11
+    /// untuk melacak status koneksi fisik (`Present: True/False`) semua printer USB & virtual.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct WinGuid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const GUID_DEVCLASS_PRINTQUEUE: WinGuid = WinGuid {
+        data1: 0x1ed2_bbf9,
+        data2: 0x11f0,
+        data3: 0x4084,
+        data4: [0xb2, 0x1f, 0xad, 0x83, 0xa8, 0xe6, 0xdc, 0xdc],
+    };
+
+    #[repr(C)]
+    struct SpDevInfoData {
+        cb_size: u32,
+        class_guid: WinGuid,
+        dev_inst: u32,
+        reserved: usize,
+    }
+
+    #[link(name = "setupapi")]
+    unsafe extern "system" {
+        fn SetupDiGetClassDevsW(
+            class_guid: *const WinGuid,
+            enumerator: *const u16,
+            hwnd_parent: *mut core::ffi::c_void,
+            flags: u32,
+        ) -> *mut core::ffi::c_void;
+        fn SetupDiEnumDeviceInfo(
+            dev_info_set: *mut core::ffi::c_void,
+            member_index: u32,
+            dev_info_data: *mut SpDevInfoData,
+        ) -> i32;
+        fn SetupDiGetDeviceRegistryPropertyW(
+            dev_info_set: *mut core::ffi::c_void,
+            dev_info_data: *const SpDevInfoData,
+            property: u32,
+            prop_reg_data_type: *mut u32,
+            property_buffer: *mut u8,
+            property_buffer_size: u32,
+            required_size: *mut u32,
+        ) -> i32;
+        fn SetupDiDestroyDeviceInfoList(dev_info_set: *mut core::ffi::c_void) -> i32;
+    }
+
+    /// Membaca daftar `FriendlyName` perangkat `PrintQueue` dari Windows PnP Device Manager.
+    fn enumerate_pnp_print_queues(flags: u32) -> Vec<String> {
+        const INVALID_HANDLE: *mut core::ffi::c_void = (-1_isize) as *mut core::ffi::c_void;
+        const SPDRP_DEVICEDESC: u32 = 0x0000_0000;
+        const SPDRP_FRIENDLYNAME: u32 = 0x0000_000C;
+
+        let hdev = unsafe {
+            SetupDiGetClassDevsW(
+                &GUID_DEVCLASS_PRINTQUEUE,
+                ptr::null(),
+                ptr::null_mut(),
+                flags,
+            )
+        };
+        if hdev.is_null() || hdev == INVALID_HANDLE {
+            return Vec::new();
+        }
+
+        let mut names = Vec::new();
+        let mut idx: u32 = 0;
+        let mut buf = vec![0u8; 512];
+
+        loop {
+            let mut dev_data = SpDevInfoData {
+                cb_size: std::mem::size_of::<SpDevInfoData>() as u32,
+                class_guid: WinGuid {
+                    data1: 0,
+                    data2: 0,
+                    data3: 0,
+                    data4: [0; 8],
+                },
+                dev_inst: 0,
+                reserved: 0,
+            };
+            let ok = unsafe { SetupDiEnumDeviceInfo(hdev, idx, &mut dev_data) };
+            if ok == 0 {
+                break;
+            }
+            idx += 1;
+
+            let mut reg_type: u32 = 0;
+            let mut req_size: u32 = 0;
+            let mut got = unsafe {
+                SetupDiGetDeviceRegistryPropertyW(
+                    hdev,
+                    &dev_data,
+                    SPDRP_FRIENDLYNAME,
+                    &mut reg_type,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut req_size,
+                )
+            };
+            if got == 0 {
+                got = unsafe {
+                    SetupDiGetDeviceRegistryPropertyW(
+                        hdev,
+                        &dev_data,
+                        SPDRP_DEVICEDESC,
+                        &mut reg_type,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                        &mut req_size,
+                    )
+                };
+            }
+            if got != 0 && req_size >= 2 {
+                let byte_len = (req_size as usize).min(buf.len());
+                let u16_count = byte_len / 2;
+                let mut wide = Vec::with_capacity(u16_count);
+                for &chunk in buf[..u16_count * 2].as_chunks::<2>().0 {
+                    let ch = u16::from_le_bytes(chunk);
+                    if ch == 0 {
+                        break;
+                    }
+                    wide.push(ch);
+                }
+                let name = String::from_utf16_lossy(&wide);
+                if !name.trim().is_empty() {
+                    names.push(name);
+                }
+            }
+        }
+
+        unsafe {
+            SetupDiDestroyDeviceInfoList(hdev);
+        }
+        names
+    }
+
+    /// Mengecek apakah printer terdaftar di Windows PnP `PrintQueue` sedang benar-benar terhubung (`Present = True`).
+    /// Mengembalikan `Some(false)` saat printer USB/fisik mati atau kabel terlepas (seperti "Not connected" di Windows Settings).
+    fn is_print_queue_present_pnp(printer_name: &str) -> Option<bool> {
+        const DIGCF_PRESENT: u32 = 0x0000_0002;
+        let present = enumerate_pnp_print_queues(DIGCF_PRESENT);
+        if present.iter().any(|n| n.eq_ignore_ascii_case(printer_name)) {
+            return Some(true);
+        }
+        let all = enumerate_pnp_print_queues(0);
+        if all.iter().any(|n| n.eq_ignore_ascii_case(printer_name)) {
+            return Some(false);
+        }
+        None
+    }
+
+    /// Tata letak ABI persis `PRINTER_INFO_2W` dari Win32 Spooler (`winspool.h`).
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct RawPrinterInfo2W {
+        pServerName: *mut u16,
+        pPrinterName: *mut u16,
+        pShareName: *mut u16,
+        pPortName: *mut u16,
+        pDriverName: *mut u16,
+        pComment: *mut u16,
+        pLocation: *mut u16,
+        pDevMode: *mut DEVMODEW,
+        pSepFile: *mut u16,
+        pPrintProcessor: *mut u16,
+        pDatatype: *mut u16,
+        pParameters: *mut u16,
+        pSecurityDescriptor: *mut core::ffi::c_void,
+        Attributes: u32,
+        Priority: u32,
+        DefaultPriority: u32,
+        StartTime: u32,
+        UntilTime: u32,
+        Status: u32,
+        cJobs: u32,
+        AveragePPM: u32,
+    }
+
+    /// Membaca status aktual printer dengan menggabungkan Windows PnP (`Present`) dan Windows Spooler (`PRINTER_INFO_2W`).
+    pub fn query_printer_status(printer_name: &str) -> PrinterStatus {
+        // 1) Cek koneksi fisik PnP terlebih dahulu (Windows 10/11 menandai printer USB mati lewat PnP Present=False)
+        if is_print_queue_present_pnp(printer_name) == Some(false) {
+            return PrinterStatus::NotConnected;
+        }
+
+        // 2) Lanjutkan cek status detail Spooler (Paused, Paper Out, Paper Jam, Work Offline, Printing)
+        let mut device_w = to_wide_null(printer_name);
+        let mut hprinter = PRINTER_HANDLE {
+            Value: ptr::null_mut(),
+        };
+        let opened = unsafe { OpenPrinterW(device_w.as_mut_ptr(), &mut hprinter, ptr::null()) };
+        if opened == 0 || hprinter.Value.is_null() {
+            return PrinterStatus::Offline;
+        }
+
+        let mut needed: u32 = 0;
+        unsafe {
+            GetPrinterW(hprinter, 2, ptr::null_mut(), 0, &mut needed);
+        }
+        if needed < std::mem::size_of::<RawPrinterInfo2W>() as u32 {
+            unsafe {
+                ClosePrinter(hprinter);
+            }
+            return PrinterStatus::Unknown;
+        }
+
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe { GetPrinterW(hprinter, 2, buf.as_mut_ptr(), needed, &mut needed) };
+        unsafe {
+            ClosePrinter(hprinter);
+        }
+        if ok == 0 {
+            return PrinterStatus::Unknown;
+        }
+
+        let info = unsafe { &*(buf.as_ptr().cast::<RawPrinterInfo2W>()) };
+        classify_win32_printer_status(info.Attributes, info.Status, info.cJobs)
     }
 
     pub fn open_printer_properties_dialog(
@@ -1184,5 +1602,82 @@ mod tests {
         assert!(place.rendered_height_mm <= paper.printable_height_mm + 1e-6);
         assert!(paper.document_exceeds_paper(297.0, 420.0));
         assert!(!paper.document_exceeds_paper(210.0, 297.0));
+    }
+
+    #[test]
+    fn deteksi_area_cetak_terpotong_dan_jangkar_9_titik_akurat() {
+        let paper = a4_printer_info();
+        let mut doc = Document::default();
+        // Tambahkan 1 layer teks aman di dalam margin (x=20..80, y=20..40)
+        doc.layers.push(crate::core::document::Layer {
+            id: crate::core::document::LayerId(1),
+            name: "Judul".to_owned(),
+            kind: crate::core::document::LayerKind::Text(
+                crate::core::text::TextLayerData::default(),
+            ),
+            visible: true,
+            locked: false,
+            keep_aspect_ratio: true,
+            x_mm: 20.0,
+            y_mm: 20.0,
+            width_mm: 60.0,
+            height_mm: 20.0,
+            crop: crate::core::crop::CropRect::full(),
+            color: crate::core::color::ColorAdjustments::neutral(),
+            rotation_quarter: 0,
+            flip_h: false,
+            flip_v: false,
+        });
+
+        let mut opts = PrintJobOptions::for_document(&doc, "Uji".to_owned());
+        let place_ok = compute_print_placement_mm(doc.width_mm(), doc.height_mm(), &paper, &opts);
+        assert!(!artwork_reaches_unprintable_margin(&doc, &paper, &place_ok));
+
+        // Geser -25 mm ke kiri -> layer masuk margin kiri printer -> harus muncul peringatan!
+        opts.offset_x_mm = -25.0;
+        let place_cut = compute_print_placement_mm(doc.width_mm(), doc.height_mm(), &paper, &opts);
+        assert!(artwork_reaches_unprintable_margin(&doc, &paper, &place_cut));
+
+        // Uji skala kustom 50% + jangkar kanan-bawah (2, 2)
+        opts.offset_x_mm = 0.0;
+        opts.scale_mode = PrintScaleMode::CustomPercent(50.0);
+        opts.position_mode = PrintPositionMode::Anchor(2, 2);
+        let place_br = compute_print_placement_mm(doc.width_mm(), doc.height_mm(), &paper, &opts);
+        assert!((place_br.scale - 0.5).abs() < 1e-6);
+        assert!((place_br.origin_x_mm - 105.0).abs() < 1e-6);
+        assert!((place_br.origin_y_mm - 148.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn klasifikasi_status_printer_windows_offline_ready_paused_dan_error() {
+        assert_eq!(classify_win32_printer_status(0, 0, 0), PrinterStatus::Ready);
+        assert_eq!(
+            classify_win32_printer_status(0, 0x0100_0000, 0),
+            PrinterStatus::Idle
+        );
+        assert_eq!(
+            classify_win32_printer_status(0x0000_0400, 0, 0),
+            PrinterStatus::Offline
+        );
+        assert_eq!(
+            classify_win32_printer_status(0, 0x0000_0080, 0),
+            PrinterStatus::Offline
+        );
+        assert_eq!(
+            classify_win32_printer_status(0, 0x0000_0001, 0),
+            PrinterStatus::Paused
+        );
+        assert_eq!(
+            classify_win32_printer_status(0, 0x0000_0400, 2),
+            PrinterStatus::Printing { jobs: 2 }
+        );
+        assert_eq!(
+            classify_win32_printer_status(0, 0x0000_0010, 0),
+            PrinterStatus::PaperOut
+        );
+        assert!(PrinterStatus::NotConnected.is_unavailable());
+        assert!(PrinterStatus::Offline.is_unavailable());
+        assert!(!PrinterStatus::Ready.is_unavailable());
+        assert!(!PrinterStatus::Idle.is_unavailable());
     }
 }

@@ -53,14 +53,14 @@ impl HistogramChannel {
     ];
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Colors => "Colors",
-            Self::Rgb => "RGB",
-            Self::Red => "Red",
-            Self::Green => "Green",
-            Self::Blue => "Blue",
-            Self::Luminosity => "Luminosity",
+            Self::Colors => tr("panel.hist.ch.colors"),
+            Self::Rgb => "RGB".to_owned(),
+            Self::Red => tr("panel.hist.ch.red"),
+            Self::Green => tr("panel.hist.ch.green"),
+            Self::Blue => tr("panel.hist.ch.blue"),
+            Self::Luminosity => tr("panel.hist.ch.luminosity"),
         }
     }
 }

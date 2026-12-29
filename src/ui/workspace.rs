@@ -23,19 +23,25 @@ pub enum PanelId {
     Transformations,
     DocumentBox,
     LayerBox,
+    PhotoAssets,
+    AutoLayout,
 }
 
 impl PanelId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Toolbox,
         Self::ColorHistogram,
         Self::Transformations,
         Self::DocumentBox,
         Self::LayerBox,
+        Self::PhotoAssets,
+        Self::AutoLayout,
     ];
 
     /// Daftar panel yang muncul di tombol `•••` pada Rail Docker Kanan.
-    pub const RAIL_MANAGED: [Self; 4] = [
+    pub const RAIL_MANAGED: [Self; 6] = [
+        Self::PhotoAssets,
+        Self::AutoLayout,
         Self::ColorHistogram,
         Self::Transformations,
         Self::DocumentBox,
@@ -50,6 +56,8 @@ impl PanelId {
             Self::Transformations => 2,
             Self::DocumentBox => 3,
             Self::LayerBox => 4,
+            Self::PhotoAssets => 5,
+            Self::AutoLayout => 6,
         }
     }
 
@@ -62,6 +70,8 @@ impl PanelId {
             Self::Transformations => "transformations",
             Self::DocumentBox => "document_box",
             Self::LayerBox => "layer_box",
+            Self::PhotoAssets => "photo_assets",
+            Self::AutoLayout => "auto_layout",
         }
     }
 
@@ -73,6 +83,8 @@ impl PanelId {
             "transformations" => Some(Self::Transformations),
             "document_box" => Some(Self::DocumentBox),
             "layer_box" => Some(Self::LayerBox),
+            "photo_assets" => Some(Self::PhotoAssets),
+            "auto_layout" => Some(Self::AutoLayout),
             _ => None,
         }
     }
@@ -92,6 +104,8 @@ impl PanelId {
             Self::Transformations => tr("panel.transformations"),
             Self::DocumentBox => tr("panel.document"),
             Self::LayerBox => tr("panel.layers"),
+            Self::PhotoAssets => tr("panel.photo_assets"),
+            Self::AutoLayout => tr("panel.auto_layout"),
         }
     }
 
@@ -104,6 +118,8 @@ impl PanelId {
             Self::Transformations => tr("panel.rail.transform"),
             Self::DocumentBox => tr("panel.rail.document"),
             Self::LayerBox => tr("panel.rail.layers"),
+            Self::PhotoAssets => tr("panel.rail.photo_assets"),
+            Self::AutoLayout => tr("panel.rail.auto_layout"),
         }
     }
 
@@ -115,6 +131,8 @@ impl PanelId {
             Self::Transformations => icons::ARROWS_OUT,
             Self::DocumentBox => icons::SLIDERS_HORIZONTAL,
             Self::LayerBox => icons::STACK,
+            Self::PhotoAssets => icons::IMAGES,
+            Self::AutoLayout => icons::GRID_FOUR,
         }
     }
 
@@ -126,6 +144,8 @@ impl PanelId {
             Self::Transformations => Vec2::new(286.0, 320.0),
             Self::DocumentBox => Vec2::new(280.0, 230.0),
             Self::LayerBox => Vec2::new(280.0, 390.0),
+            Self::PhotoAssets => Vec2::new(286.0, 430.0),
+            Self::AutoLayout => Vec2::new(286.0, 380.0),
         }
     }
 
@@ -137,6 +157,8 @@ impl PanelId {
             Self::Transformations => Vec2::new(235.0, 260.0),
             Self::DocumentBox => Vec2::new(230.0, 160.0),
             Self::LayerBox => Vec2::new(235.0, 210.0),
+            Self::PhotoAssets => Vec2::new(240.0, 240.0),
+            Self::AutoLayout => Vec2::new(230.0, 260.0),
         }
     }
 }
@@ -193,7 +215,7 @@ pub enum PanelHeaderAction {
 /// Pengelola tata letak seluruh kotak panel modular di DM Studio (dengan Pro Docker Rail).
 #[derive(Debug, Clone)]
 pub struct WorkspaceLayout {
-    pub panels: [PanelState; 5],
+    pub panels: [PanelState; 7],
     /// Mode tampilan Kotak Alat (bawaan: 2 kolom rapi seperti referensi `TOOLS`, bisa ubah ke 1 kolom).
     pub toolbar_two_columns: bool,
     pub dragging: Option<DraggingPanel>,
@@ -255,6 +277,26 @@ impl Default for WorkspaceLayout {
                     },
                     last_dock_side: DockSide::Right,
                 },
+                // 5: PhotoAssets -> Siap di Rail Vertikal Kanan tepat di bawah Layer (1 klik langsung buka)
+                PanelState {
+                    visible: true,
+                    collapsed: true,
+                    placement: PanelPlacement::Docked {
+                        side: DockSide::Right,
+                        order: 1,
+                    },
+                    last_dock_side: DockSide::Right,
+                },
+                // 6: AutoLayout -> Susun Otomatis siap 1 klik di Rail Vertikal Kanan
+                PanelState {
+                    visible: true,
+                    collapsed: true,
+                    placement: PanelPlacement::Docked {
+                        side: DockSide::Right,
+                        order: 2,
+                    },
+                    last_dock_side: DockSide::Right,
+                },
             ],
             toolbar_two_columns: false,
             dragging: None,
@@ -264,6 +306,8 @@ impl Default for WorkspaceLayout {
                 PanelId::Transformations,
                 PanelId::DocumentBox,
                 PanelId::LayerBox,
+                PanelId::PhotoAssets,
+                PanelId::AutoLayout,
             ],
         }
     }
@@ -527,6 +571,8 @@ impl WorkspaceLayout {
                     PanelId::Transformations => Vec2::new(40.0, -70.0),
                     PanelId::DocumentBox => Vec2::new(60.0, -40.0),
                     PanelId::LayerBox => Vec2::new(100.0, 20.0),
+                    PanelId::PhotoAssets => Vec2::new(80.0, 0.0),
+                    PanelId::AutoLayout => Vec2::new(60.0, 20.0),
                 };
                 let pos = clamp_floating_pos(center + offset, size, screen_rect);
                 self.state_mut(id).last_dock_side = side;

@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod new_document_dialog;
 pub mod new_guide_dialog;
 pub mod panels;
+pub mod photo_assets_panel;
 pub mod placeholder_dialog;
 pub mod print_preview_dialog;
 pub mod search_palette;

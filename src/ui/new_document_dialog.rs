@@ -252,7 +252,7 @@ impl NewDocumentDialog {
     /// Membuka dialog untuk membuat dokumen baru dengan nilai awal dari pengaturan saat ini.
     pub fn open_new(&mut self, initial: &DocumentSettings, next_doc_number: usize) {
         let mut settings = initial.clone();
-        settings.name = format!("Tanpa Judul {next_doc_number}");
+        settings.name = format!("{} {next_doc_number}", tr("doc.untitled"));
         self.mode = DocumentDialogMode::CreateNew;
         self.preset_profile = DocumentPresetProfile::Custom;
         self.display_unit = DisplayUnit::from_global(current_display_unit());

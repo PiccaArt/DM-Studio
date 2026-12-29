@@ -252,9 +252,9 @@ impl CropSessionState {
 
     /// Label singkat untuk status bar / panel.
     #[must_use]
-    pub fn active_label(&self) -> &'static str {
+    pub fn active_label(&self) -> String {
         if self.custom_size_mm.is_some() {
-            "Kustom"
+            tr("paper.custom")
         } else {
             self.preset.short_label()
         }
@@ -442,6 +442,27 @@ pub enum CanvasEvent {
     },
 }
 
+/// Durasi animasi transisi kamera (zoom fokus & kembali) dalam detik.
+const CAMERA_ANIM_DURATION_SECS: f64 = 0.24;
+
+/// Pergeseran vertikal ringan ke atas (egui point) saat fokus objek agar floating bar bawah punya ruang lega.
+const FOCUS_VERTICAL_HEADROOM_PT: f32 = 24.0;
+
+/// Batas maksimum auto-zoom saat fokus Crop (400%) agar foto kecil tetap tajam & tidak terlalu pecah.
+const CROP_FOCUS_MAX_ZOOM: f32 = 4.0;
+
+/// State animasi transisi kamera (zoom & pan) yang mulus dengan interpolasi log-zoom + ease-out cubic.
+#[derive(Debug, Clone, Copy)]
+struct CameraAnimation {
+    start_zoom: f32,
+    start_pan: Vec2,
+    target_zoom: f32,
+    target_pan: Vec2,
+    /// Waktu mulai dari `egui::InputState::time` (diisi pada frame pertama).
+    start_time: Option<f64>,
+    duration_secs: f64,
+}
+
 /// State tampilan (kamera) dan interaksi kanvas.
 #[derive(Debug, Clone)]
 pub struct CanvasView {
@@ -451,10 +472,18 @@ pub struct CanvasView {
     pub pan_offset: Vec2,
     /// Jika `true`, kanvas otomatis menyesuaikan zoom agar kertas pas layar pada frame berikutnya.
     pub needs_fit: bool,
+    /// Animasi transisi kamera yang sedang berjalan (mis. auto zoom fokus saat Crop).
+    camera_anim: Option<CameraAnimation>,
+    /// Posisi kamera `(zoom, pan_offset)` sebelum masuk mode fokus (untuk dipulihkan mulus saat keluar).
+    saved_focus_camera: Option<(f32, Vec2)>,
     /// Tampilkan garis putus-putus batas margin di atas kertas.
     pub show_margin_guides: bool,
     /// Tampilkan penggaris di tepi atas dan kiri kanvas.
     pub show_rulers: bool,
+    /// Tampilkan Bar Konteks Melayang di atas kanvas saat mode Crop / Ubah Ukuran (bawaan: mati).
+    pub show_floating_context_bar: bool,
+    /// Otomatis zoom & fokus ke foto terpilih saat masuk mode Crop / Warna / Free Transform (bawaan: mati).
+    pub auto_zoom_focus_on_edit: bool,
     /// Tampilkan garis bantu (*Guidelines*) di kanvas (`Ctrl+;`).
     pub show_guides: bool,
     /// Kunci semua garis bantu agar tidak tergeser saat menata foto (`Ctrl+Alt+;`).
@@ -491,8 +520,12 @@ impl Default for CanvasView {
             zoom: 1.0,
             pan_offset: Vec2::ZERO,
             needs_fit: true,
+            camera_anim: None,
+            saved_focus_camera: None,
             show_margin_guides: true,
             show_rulers: true,
+            show_floating_context_bar: false,
+            auto_zoom_focus_on_edit: false,
             show_guides: true,
             lock_guides: false,
             snap_to_guides: true,
@@ -526,11 +559,13 @@ impl CanvasView {
 
     /// Meminta kanvas menyesuaikan kertas agar pas di layar.
     pub fn request_fit(&mut self) {
+        self.camera_anim = None;
         self.needs_fit = true;
     }
 
     /// Mengatur zoom ke 100% dan memusatkan kertas.
     pub fn set_actual_size(&mut self) {
+        self.camera_anim = None;
         self.zoom = 1.0;
         self.pan_offset = Vec2::ZERO;
         self.needs_fit = false;
@@ -560,6 +595,7 @@ impl CanvasView {
 
     /// Mengubah zoom sambil menjaga titik di pusat viewport tetap stabil.
     pub fn set_zoom_around_center(&mut self, new_zoom: f32) {
+        self.camera_anim = None;
         let clamped = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         if self.zoom > 0.0 {
             let ratio = clamped / self.zoom;
@@ -567,6 +603,93 @@ impl CanvasView {
         }
         self.zoom = clamped;
         self.needs_fit = false;
+    }
+
+    /// Apakah saat ini sedang menyimpan posisi kamera sebelum fokus (untuk toggle Fokus ↔ Kembali).
+    #[must_use]
+    pub const fn has_saved_focus_camera(&self) -> bool {
+        self.saved_focus_camera.is_some()
+    }
+
+    /// Menyimpan posisi kamera saat ini sebelum masuk mode fokus (mis. Crop) agar bisa dikembalikan mulus.
+    pub fn save_camera_for_focus(&mut self) {
+        if self.saved_focus_camera.is_none() {
+            let resting = match self.camera_anim {
+                Some(anim) => (anim.target_zoom, anim.target_pan),
+                None => (self.zoom, self.pan_offset),
+            };
+            self.saved_focus_camera = Some(resting);
+        }
+    }
+
+    /// Memulai animasi zoom & geser halus ke area persegi dokumen tertentu (dalam mm) agar pas dan detail di tengah layar.
+    pub fn animate_focus_on_rect_mm(&mut self, document: &Document, rect_mm: (f64, f64, f64, f64)) {
+        let headroom = if self.show_floating_context_bar {
+            FOCUS_VERTICAL_HEADROOM_PT
+        } else {
+            0.0
+        };
+        let (target_zoom, target_pan) =
+            compute_focus_camera_for_rect(document, rect_mm, self.last_view_size, headroom);
+        self.start_camera_animation(target_zoom, target_pan);
+    }
+
+    /// Mengembalikan kamera secara halus ke posisi sebelum mode fokus (jika tersimpan).
+    pub fn restore_saved_camera_smooth(&mut self) {
+        if let Some((orig_zoom, orig_pan)) = self.saved_focus_camera.take() {
+            self.start_camera_animation(orig_zoom, orig_pan);
+        }
+    }
+
+    fn start_camera_animation(&mut self, target_zoom: f32, target_pan: Vec2) {
+        let clamped_zoom = target_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.needs_fit = false;
+        let zoom_same = (self.zoom - clamped_zoom).abs() < 0.002;
+        let pan_same = (self.pan_offset - target_pan).length() < 0.5;
+        if zoom_same && pan_same {
+            self.zoom = clamped_zoom;
+            self.pan_offset = target_pan;
+            self.camera_anim = None;
+            return;
+        }
+        self.camera_anim = Some(CameraAnimation {
+            start_zoom: self.zoom.max(MIN_ZOOM),
+            start_pan: self.pan_offset,
+            target_zoom: clamped_zoom,
+            target_pan,
+            start_time: None,
+            duration_secs: CAMERA_ANIM_DURATION_SECS,
+        });
+    }
+
+    fn step_camera_animation(&mut self, ctx: &egui::Context) {
+        let Some(mut anim) = self.camera_anim else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let start = *anim.start_time.get_or_insert(now);
+        let raw_t = ((now - start) / anim.duration_secs).clamp(0.0, 1.0) as f32;
+
+        if raw_t >= 1.0 {
+            self.zoom = anim.target_zoom;
+            self.pan_offset = anim.target_pan;
+            self.camera_anim = None;
+            return;
+        }
+
+        // Kurva ease-out cubic + zoom logaritmik agar objek meluncur lurus mulus ke pusat layar
+        let u = 1.0 - (1.0 - raw_t).powi(3);
+        let z0 = anim.start_zoom.max(MIN_ZOOM);
+        let z1 = anim.target_zoom.max(MIN_ZOOM);
+        let cur_zoom = (z0 * (z1 / z0).powf(u)).clamp(MIN_ZOOM, MAX_ZOOM);
+        let p0_unit = anim.start_pan / z0;
+        let p1_unit = anim.target_pan / z1;
+        let cur_pan = (p0_unit + (p1_unit - p0_unit) * u) * cur_zoom;
+
+        self.zoom = cur_zoom;
+        self.pan_offset = cur_pan;
+        self.camera_anim = Some(anim);
+        ctx.request_repaint();
     }
 
     /// Menyesuaikan zoom agar seluruh kertas pas di dalam area kanvas dengan ruang napas.
@@ -591,6 +714,7 @@ impl CanvasView {
 
     /// Mengubah zoom dengan titik jangkar tertentu (misal posisi kursor mouse).
     fn zoom_at_point(&mut self, view_rect: Rect, anchor_screen: Pos2, factor: f32) {
+        self.camera_anim = None;
         let old_zoom = self.zoom;
         let new_zoom = (old_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         if (new_zoom - old_zoom).abs() < f32::EPSILON {
@@ -660,6 +784,7 @@ impl CanvasView {
         active_tool: Tool,
         temp_pan_active: bool,
         files_being_dragged: bool,
+        asset_being_dragged: bool,
     ) -> CanvasEvent {
         let mut event = CanvasEvent::None;
         let full_rect = ui.available_rect_before_wrap();
@@ -738,7 +863,10 @@ impl CanvasView {
         if canvas_rect.width() > 20.0 && canvas_rect.height() > 20.0 {
             self.last_view_size = canvas_rect.size();
             if self.needs_fit {
+                self.camera_anim = None;
                 self.fit_to_viewport(document, canvas_rect.size());
+            } else {
+                self.step_camera_animation(ui.ctx());
             }
         }
 
@@ -754,15 +882,21 @@ impl CanvasView {
         }
 
         let hovered_pos = response.hover_pos().filter(|p| canvas_rect.contains(*p));
-        let drag_hover_pos = if files_being_dragged {
+        let any_drag_hover = files_being_dragged || asset_being_dragged;
+        let drag_hover_pos = if any_drag_hover {
             ui.ctx().request_repaint();
-            os_cursor_in_viewport(ui.ctx())
-                .or_else(|| ui.input(|i| i.pointer.latest_pos()))
-                .filter(|p| canvas_rect.contains(*p))
+            if files_being_dragged {
+                os_cursor_in_viewport(ui.ctx())
+                    .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                    .filter(|p| canvas_rect.contains(*p))
+            } else {
+                ui.input(|i| i.pointer.latest_pos().or(i.pointer.interact_pos()))
+                    .filter(|p| canvas_rect.contains(*p))
+            }
         } else {
             None
         };
-        let effective_pointer_pos = if files_being_dragged {
+        let effective_pointer_pos = if any_drag_hover {
             drag_hover_pos.or(hovered_pos)
         } else {
             hovered_pos
@@ -790,6 +924,7 @@ impl CanvasView {
         let alt_held = ui.input(|i| i.modifiers.alt);
 
         if response.dragged() && (middle_drag || (is_hand_mode && primary_down)) {
+            self.camera_anim = None;
             self.pan_offset += response.drag_delta();
         }
 
@@ -1500,9 +1635,20 @@ impl CanvasView {
         canvas_painter.rect_filled(paper_rect, 0.0, Color32::WHITE);
 
         // --- 7) Gambar seluruh layer (Foto + Teks + Placeholder, termasuk preview live teks) ---
-        let hovered_placeholder_id = if files_being_dragged {
+        let hovered_placeholder_id = if any_drag_hover {
             self.cursor_mm
                 .and_then(|(mx, my)| document.hit_test_placeholder(mx, my))
+        } else {
+            None
+        };
+        let hovered_replace_image_id = if asset_being_dragged && hovered_placeholder_id.is_none() {
+            self.cursor_mm
+                .and_then(|(mx, my)| document.hit_test_layer(mx, my))
+                .filter(|&lid| {
+                    document
+                        .layer_by_id(lid)
+                        .is_some_and(|l| !l.locked && l.is_image())
+                })
         } else {
             None
         };
@@ -1557,6 +1703,19 @@ impl CanvasView {
                                 "Memuat...",
                                 FontId::proportional(11.0),
                                 Color32::from_rgb(100, 105, 115),
+                            );
+                        }
+                        if hovered_replace_image_id == Some(layer.id) {
+                            paper_painter.rect_filled(
+                                layer_screen,
+                                0.0,
+                                Color32::from_rgba_unmultiplied(245, 158, 11, 45),
+                            );
+                            paper_painter.rect_stroke(
+                                layer_screen,
+                                0.0,
+                                Stroke::new(2.2, theme::accent_amber()),
+                                egui::StrokeKind::Inside,
                             );
                         }
                     }
@@ -1885,19 +2044,20 @@ impl CanvasView {
                 );
             }
 
-            // Context Bar Crop melayang (bisa digeser lewat grip titik-titik + input L, Link, T)
-            let bar_pos = *self
-                .crop_bar_pos
-                .get_or_insert_with(|| default_context_bar_pos(canvas_rect, crop_screen, 450.0));
-            let mut next_bar_pos = clamp_bar_pos(bar_pos, canvas_rect, 450.0, 40.0);
+            // Context Bar Crop melayang (opsional via menu Tampilan -> Bar Konteks Melayang)
+            if self.show_floating_context_bar {
+                let bar_pos = *self.crop_bar_pos.get_or_insert_with(|| {
+                    default_context_bar_pos(canvas_rect, crop_screen, 450.0)
+                });
+                let mut next_bar_pos = clamp_bar_pos(bar_pos, canvas_rect, 450.0, 40.0);
 
-            let (_, _, out_w, out_h) = cs.computed_result_rect_mm();
-            let unit = current_display_unit();
-            let mut input_w = unit.from_mm(out_w);
-            let mut input_h = unit.from_mm(out_h);
-            let current_ratio = if out_h > 1e-6 { out_w / out_h } else { 1.0 };
+                let (_, _, out_w, out_h) = cs.computed_result_rect_mm();
+                let unit = current_display_unit();
+                let mut input_w = unit.from_mm(out_w);
+                let mut input_h = unit.from_mm(out_h);
+                let current_ratio = if out_h > 1e-6 { out_w / out_h } else { 1.0 };
 
-            egui::Area::new(egui::Id::unique("crop_floating_bar"))
+                egui::Area::new(egui::Id::unique("crop_floating_bar"))
                 .fixed_pos(next_bar_pos)
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
@@ -1929,7 +2089,7 @@ impl CanvasView {
                                 );
 
                                 // Input Lebar (satuan global)
-                                ui.label(egui::RichText::new("L").small().weak());
+                                ui.label(egui::RichText::new(tr("opt.w_short")).small().weak());
                                 let w_resp = ui.add(
                                     egui::DragValue::new(&mut input_w)
                                         .speed(unit.drag_speed())
@@ -1958,7 +2118,7 @@ impl CanvasView {
                                 }
 
                                 // Input Tinggi (satuan global)
-                                ui.label(egui::RichText::new("T").small().weak());
+                                ui.label(egui::RichText::new(tr("opt.h_short")).small().weak());
                                 let h_resp = ui.add(
                                     egui::DragValue::new(&mut input_h)
                                         .speed(unit.drag_speed())
@@ -2009,7 +2169,8 @@ impl CanvasView {
                         });
                 });
 
-            self.crop_bar_pos = Some(clamp_bar_pos(next_bar_pos, canvas_rect, 450.0, 40.0));
+                self.crop_bar_pos = Some(clamp_bar_pos(next_bar_pos, canvas_rect, 450.0, 40.0));
+            }
         } else if let Some(ft) = free_transform.as_mut() {
             let ft_rect = Self::mm_rect_to_screen(
                 paper_rect,
@@ -2047,22 +2208,23 @@ impl CanvasView {
                 );
             }
 
-            // Context Bar Ubah Ukuran Bebas (bisa digeser lewat grip titik-titik + input L, Link, T)
-            let bar_pos = *self
-                .transform_bar_pos
-                .get_or_insert_with(|| default_context_bar_pos(canvas_rect, ft_rect, 410.0));
-            let mut next_bar_pos = clamp_bar_pos(bar_pos, canvas_rect, 410.0, 40.0);
+            // Context Bar Ubah Ukuran Bebas (opsional via menu Tampilan -> Bar Konteks Melayang)
+            if self.show_floating_context_bar {
+                let bar_pos = *self
+                    .transform_bar_pos
+                    .get_or_insert_with(|| default_context_bar_pos(canvas_rect, ft_rect, 410.0));
+                let mut next_bar_pos = clamp_bar_pos(bar_pos, canvas_rect, 410.0, 40.0);
 
-            let current_ratio = if ft.height_mm > 1e-6 {
-                ft.width_mm / ft.height_mm
-            } else {
-                1.0
-            };
-            let unit = current_display_unit();
-            let mut input_w = unit.from_mm(ft.width_mm);
-            let mut input_h = unit.from_mm(ft.height_mm);
+                let current_ratio = if ft.height_mm > 1e-6 {
+                    ft.width_mm / ft.height_mm
+                } else {
+                    1.0
+                };
+                let unit = current_display_unit();
+                let mut input_w = unit.from_mm(ft.width_mm);
+                let mut input_h = unit.from_mm(ft.height_mm);
 
-            egui::Area::new(egui::Id::unique("free_transform_floating_bar"))
+                egui::Area::new(egui::Id::unique("free_transform_floating_bar"))
                 .fixed_pos(next_bar_pos)
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
@@ -2085,7 +2247,7 @@ impl CanvasView {
                                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                                 }
 
-                                ui.label(egui::RichText::new("L").small().weak());
+                                ui.label(egui::RichText::new(tr("opt.w_short")).small().weak());
                                 let w_resp = ui.add(
                                     egui::DragValue::new(&mut input_w)
                                         .speed(unit.drag_speed())
@@ -2112,7 +2274,7 @@ impl CanvasView {
                                     ft.link_aspect = !ft.link_aspect;
                                 }
 
-                                ui.label(egui::RichText::new("T").small().weak());
+                                ui.label(egui::RichText::new(tr("opt.h_short")).small().weak());
                                 let h_resp = ui.add(
                                     egui::DragValue::new(&mut input_h)
                                         .speed(unit.drag_speed())
@@ -2159,7 +2321,9 @@ impl CanvasView {
                         });
                 });
 
-            self.transform_bar_pos = Some(clamp_bar_pos(next_bar_pos, canvas_rect, 410.0, 40.0));
+                self.transform_bar_pos =
+                    Some(clamp_bar_pos(next_bar_pos, canvas_rect, 410.0, 40.0));
+            }
         } else if let Some(ts) = text_session.as_mut() {
             let (ew, eh) = estimate_text_box_mm(&ts.data);
             let text_screen =
@@ -2714,16 +2878,11 @@ pub fn lookup_layer_texture(
         .or_else(|| textures.get(&(asset_id, ColorAdjustments::neutral().cache_key())))
 }
 
-/// Menentukan posisi awal context bar: di bawah kotak jika ruang atas sempit agar tidak menutupi foto.
+/// Menentukan posisi awal context bar: secara bawaan selalu berada tepat di bawah foto/objek
+/// yang dipilih (pengguna tetap bebas menggesernya lewat grip titik-titik).
 fn default_context_bar_pos(canvas_rect: Rect, target_rect: Rect, est_bar_w: f32) -> Pos2 {
     let x = target_rect.center().x - est_bar_w * 0.5;
-    let y = if target_rect.min.y - canvas_rect.min.y >= 54.0 {
-        target_rect.min.y - 44.0
-    } else if canvas_rect.max.y - target_rect.max.y >= 54.0 {
-        target_rect.max.y + 12.0
-    } else {
-        canvas_rect.min.y + 10.0
-    };
+    let y = target_rect.max.y + 12.0;
     clamp_bar_pos(Pos2::new(x, y), canvas_rect, est_bar_w, 40.0)
 }
 
@@ -4061,25 +4220,23 @@ pub fn os_cursor_in_viewport(ctx: &egui::Context) -> Option<Pos2> {
 fn draw_placeholder_slot(
     painter: &egui::Painter,
     rect: Rect,
-    preset_label: &str,
-    width_mm: f64,
-    height_mm: f64,
-    rotation_quarter: u8,
+    _preset_label: &str,
+    _width_mm: f64,
+    _height_mm: f64,
+    _rotation_quarter: u8,
     is_drop_target: bool,
 ) {
-    let (fill, border_col, icon_col, text_col) = if is_drop_target {
+    let (fill, border_col, icon_col) = if is_drop_target {
         (
             Color32::from_rgba_unmultiplied(229, 164, 59, 64),
             theme::accent_amber(),
             Color32::from_rgb(168, 98, 12),
-            Color32::from_rgb(112, 64, 8),
         )
     } else {
         (
             Color32::from_rgb(238, 242, 248),
             Color32::from_rgb(122, 140, 168),
-            Color32::from_rgb(96, 114, 142),
-            Color32::from_rgb(76, 88, 108),
+            Color32::from_rgb(112, 128, 154),
         )
     };
 
@@ -4101,87 +4258,60 @@ fn draw_placeholder_slot(
         );
     }
 
-    // Penanda orientasi kecil jika Placeholder sudah diputar (90°/180°/270°)
-    let rot_tag = match rotation_quarter % 4 {
-        1 => Some("↻ 90°"),
-        2 => Some("↻ 180°"),
-        3 => Some("↺ 90°"),
-        _ => None,
-    };
-    if let Some(tag) = rot_tag
-        && rect.width() >= 42.0
-        && rect.height() >= 26.0
-    {
-        painter.text(
-            Pos2::new(rect.max.x - 4.0, rect.min.y + 3.0),
-            Align2::RIGHT_TOP,
-            tag,
-            FontId::proportional(9.0),
-            if is_drop_target {
-                text_col
-            } else {
-                Color32::from_rgb(180, 112, 18)
-            },
-        );
-    }
-
     let min_dim = rect.width().min(rect.height());
-    if min_dim < 26.0 {
+    if min_dim < 20.0 {
         return;
     }
 
-    let icon_sz = (min_dim * 0.28).clamp(13.0, 30.0);
-    let center = rect.center();
-
-    if is_drop_target && rect.height() >= 48.0 {
-        painter.text(
-            center - Vec2::new(0.0, 8.0),
-            Align2::CENTER_CENTER,
-            icons::DOWNLOAD_SIMPLE,
-            FontId::proportional(icon_sz),
-            icon_col,
-        );
-        painter.text(
-            center + Vec2::new(0.0, icon_sz * 0.5 + 4.0),
-            Align2::CENTER_CENTER,
-            tr("canvas.drop_here_slot"),
-            FontId::proportional((min_dim * 0.14).clamp(9.0, 12.5)),
-            text_col,
-        );
-        return;
-    }
-
-    if rect.height() >= 66.0 && rect.width() >= 58.0 {
-        painter.text(
-            center - Vec2::new(0.0, 14.0),
-            Align2::CENTER_CENTER,
-            icons::IMAGE_SQUARE,
-            FontId::proportional(icon_sz),
-            icon_col,
-        );
-        painter.text(
-            center + Vec2::new(0.0, icon_sz * 0.45),
-            Align2::CENTER_CENTER,
-            preset_label,
-            FontId::proportional((min_dim * 0.14).clamp(9.5, 13.0)),
-            text_col,
-        );
-        painter.text(
-            center + Vec2::new(0.0, icon_sz * 0.45 + 13.0),
-            Align2::CENTER_CENTER,
-            current_display_unit().format_compact_dims(width_mm, height_mm),
-            FontId::proportional(9.5),
-            Color32::from_rgb(115, 126, 145),
-        );
+    let icon_sz = (min_dim * 0.32).clamp(12.0, 30.0);
+    let icon = if is_drop_target {
+        icons::DOWNLOAD_SIMPLE
     } else {
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            preset_label,
-            FontId::proportional(9.5),
-            text_col,
-        );
-    }
+        icons::IMAGE_SQUARE
+    };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional(icon_sz),
+        icon_col,
+    );
+}
+
+/// Menghitung `(zoom, pan_offset)` ideal agar persegi objek `(x, y, w, h)` dalam mm tampil besar,
+/// jelas, dan tepat di tengah layar (dengan ruang bawah opsional bila floating context bar aktif).
+fn compute_focus_camera_for_rect(
+    document: &Document,
+    rect_mm: (f64, f64, f64, f64),
+    view_size: Vec2,
+    vertical_headroom_pt: f32,
+) -> (f32, Vec2) {
+    let (rx, ry, rw, rh) = rect_mm;
+    let avail_w = (view_size.x * 0.62).max(160.0);
+    let avail_h = ((view_size.y - 76.0) * 0.58).max(140.0);
+
+    let base_w = mm_to_px_f64(rw.max(1.0), SCREEN_REFERENCE_DPI) as f32;
+    let base_h = mm_to_px_f64(rh.max(1.0), SCREEN_REFERENCE_DPI) as f32;
+
+    let target_zoom = if base_w > 0.0 && base_h > 0.0 {
+        (avail_w / base_w)
+            .min(avail_h / base_h)
+            .clamp(MIN_ZOOM, CROP_FOCUS_MAX_ZOOM)
+    } else {
+        1.5
+    };
+
+    let pt_per_mm = (mm_to_px_f64(1.0, SCREEN_REFERENCE_DPI) as f32) * target_zoom;
+    let obj_cx_mm = rx + rw * 0.5;
+    let obj_cy_mm = ry + rh * 0.5;
+    let doc_cx_mm = document.width_mm() * 0.5;
+    let doc_cy_mm = document.height_mm() * 0.5;
+
+    let target_pan = Vec2::new(
+        -((obj_cx_mm - doc_cx_mm) as f32) * pt_per_mm,
+        -((obj_cy_mm - doc_cy_mm) as f32) * pt_per_mm - vertical_headroom_pt,
+    );
+    (target_zoom, target_pan)
 }
 
 #[cfg(test)]
@@ -4201,5 +4331,30 @@ mod tests {
         assert_eq!(choose_ruler_step(20.0, DisplayUnit::Cm), 5.0);
         assert_eq!(choose_ruler_step(60.0, DisplayUnit::Cm), 1.0);
         assert_eq!(choose_ruler_step(1890.0, DisplayUnit::M), 0.05);
+    }
+
+    #[test]
+    fn auto_zoom_fokus_crop_memusatkan_pas_foto_3x4_dengan_detail() {
+        let doc = Document::default(); // A4 210 x 297 mm
+        let rect_mm = (5.0, 5.0, 30.0, 40.0); // Pas foto 3x4 cm di pojok kiri-atas
+        let view_size = Vec2::new(960.0, 580.0);
+
+        let (zoom, pan) =
+            compute_focus_camera_for_rect(&doc, rect_mm, view_size, FOCUS_VERTICAL_HEADROOM_PT);
+        // Pada viewport standar ~580 pt tinggi, pas foto 3x4 cm harus diperbesar sekitar 180%-220%
+        assert!(
+            (1.7..=2.3).contains(&zoom),
+            "Zoom fokus pas foto 3x4 seharusnya sekitar 1.8x-2.0x, dapat {zoom}"
+        );
+
+        // Pastikan titik tengah foto jatuh tepat di pusat viewport (dengan headroom vertikal 24 pt ke atas)
+        let pt_per_mm = (mm_to_px_f64(1.0, SCREEN_REFERENCE_DPI) as f32) * zoom;
+        let obj_offset_from_paper_center = Vec2::new(
+            ((5.0 + 15.0) - doc.width_mm() * 0.5) as f32 * pt_per_mm,
+            ((5.0 + 20.0) - doc.height_mm() * 0.5) as f32 * pt_per_mm,
+        );
+        let screen_offset = pan + obj_offset_from_paper_center;
+        assert!(screen_offset.x.abs() < 0.01);
+        assert!((screen_offset.y + FOCUS_VERTICAL_HEADROOM_PT).abs() < 0.01);
     }
 }

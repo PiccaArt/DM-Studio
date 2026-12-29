@@ -8,7 +8,7 @@ use egui_phosphor::regular as icons;
 
 use crate::core::i18n::tr;
 use crate::core::layout::LayerAlignment;
-use crate::ui::shortcuts::{ShortcutAction, TEMP_PAN_SHORTCUT_LABEL};
+use crate::ui::shortcuts::{ShortcutAction, temp_pan_shortcut_label};
 use crate::ui::theme;
 
 /// Alat kerja yang tersedia di Kotak Alat.
@@ -58,16 +58,16 @@ impl Tool {
         }
     }
 
-    /// Nama alat dalam Bahasa Indonesia.
+    /// Nama alat sesuai bahasa aktif (dipakai di status bar bawah).
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Move => "Pindah",
-            Self::Hand => "Geser Kanvas",
-            Self::Crop => "Crop (Potong)",
-            Self::Brightness => "Kecerahan & Warna",
-            Self::Text => "Teks",
-            Self::Zoom => "Zoom",
+            Self::Move => tr("tool.short.move"),
+            Self::Hand => tr("tool.short.hand"),
+            Self::Crop => tr("tool.short.crop"),
+            Self::Brightness => tr("tool.short.brightness"),
+            Self::Text => tr("tool.short.text"),
+            Self::Zoom => tr("tool.short.zoom"),
         }
     }
 
@@ -110,7 +110,7 @@ impl Tool {
             Self::Zoom => tr("tool.zoom"),
         };
         if self == Self::Hand {
-            format!("{title} ({key})\n{TEMP_PAN_SHORTCUT_LABEL}")
+            format!("{title} ({key})\n{}", temp_pan_shortcut_label())
         } else {
             format!("{title} ({key})")
         }
@@ -311,15 +311,15 @@ pub fn show_toolbar_contents(
             // GRUP 3: PERATAAN / ALIGNMENT CERDAS (6)
             // =================================================================
             let align_scope = if ctx_state.multi_selection {
-                "terhadap grup layer terpilih"
+                tr("tool.align.scope_group")
             } else {
-                "terhadap batas margin kertas"
+                tr("tool.align.scope_paper")
             };
             let align_btns = [
                 ActionIconBtn {
                     icon: icons::ALIGN_LEFT,
                     tint: theme::text_primary(),
-                    tooltip: format!("Rata Kiri ({align_scope})"),
+                    tooltip: format!("{} ({align_scope})", LayerAlignment::Left.label()),
                     enabled: can_tx,
                     highlighted: false,
                     ev: ToolbarEvent::Align(LayerAlignment::Left),
@@ -327,7 +327,10 @@ pub fn show_toolbar_contents(
                 ActionIconBtn {
                     icon: icons::ALIGN_CENTER_HORIZONTAL,
                     tint: theme::text_primary(),
-                    tooltip: format!("Rata Tengah Horizontal ({align_scope})"),
+                    tooltip: format!(
+                        "{} ({align_scope})",
+                        LayerAlignment::CenterHorizontal.label()
+                    ),
                     enabled: can_tx,
                     highlighted: false,
                     ev: ToolbarEvent::Align(LayerAlignment::CenterHorizontal),
@@ -335,7 +338,7 @@ pub fn show_toolbar_contents(
                 ActionIconBtn {
                     icon: icons::ALIGN_RIGHT,
                     tint: theme::text_primary(),
-                    tooltip: format!("Rata Kanan ({align_scope})"),
+                    tooltip: format!("{} ({align_scope})", LayerAlignment::Right.label()),
                     enabled: can_tx,
                     highlighted: false,
                     ev: ToolbarEvent::Align(LayerAlignment::Right),
@@ -343,7 +346,7 @@ pub fn show_toolbar_contents(
                 ActionIconBtn {
                     icon: icons::ALIGN_TOP,
                     tint: theme::text_primary(),
-                    tooltip: format!("Rata Atas ({align_scope})"),
+                    tooltip: format!("{} ({align_scope})", LayerAlignment::Top.label()),
                     enabled: can_tx,
                     highlighted: false,
                     ev: ToolbarEvent::Align(LayerAlignment::Top),
@@ -351,7 +354,7 @@ pub fn show_toolbar_contents(
                 ActionIconBtn {
                     icon: icons::ALIGN_CENTER_VERTICAL,
                     tint: theme::text_primary(),
-                    tooltip: format!("Rata Tengah Vertikal ({align_scope})"),
+                    tooltip: format!("{} ({align_scope})", LayerAlignment::CenterVertical.label()),
                     enabled: can_tx,
                     highlighted: false,
                     ev: ToolbarEvent::Align(LayerAlignment::CenterVertical),
@@ -359,7 +362,7 @@ pub fn show_toolbar_contents(
                 ActionIconBtn {
                     icon: icons::ALIGN_BOTTOM,
                     tint: theme::text_primary(),
-                    tooltip: format!("Rata Bawah ({align_scope})"),
+                    tooltip: format!("{} ({align_scope})", LayerAlignment::Bottom.label()),
                     enabled: can_tx,
                     highlighted: false,
                     ev: ToolbarEvent::Align(LayerAlignment::Bottom),

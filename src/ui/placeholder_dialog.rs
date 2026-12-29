@@ -86,7 +86,7 @@ impl PlaceholderDialog {
         match self.choice {
             PlaceholderPresetChoice::Standard(preset) => {
                 let (w, h) = preset.size_mm(self.landscape).unwrap_or((30.0, 40.0));
-                (w, h, preset.short_label().to_owned())
+                (w, h, preset.short_label())
             }
             PlaceholderPresetChoice::Custom => {
                 let (w, h) = if self.landscape {
@@ -151,255 +151,262 @@ impl PlaceholderDialog {
                     window_open = false;
                 }
                 theme::dialog_body_frame().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 8.0;
 
-                // --- 1. Pilihan Preset Pas Foto (Kartu Pratinjau Grid Mini 2×3 cm, 3×4 cm, 4×6 cm) ---
-                ui.label(
-                    RichText::new(tr("ph.section_pasfoto"))
-                        .size(10.5)
-                        .strong()
-                        .color(theme::text_secondary()),
-                );
-                let doc_is_landscape = document.width_mm() > document.height_mm();
-                let pas_presets = CropPreset::pas_foto_presets();
-                let card_gap = 8.0_f32;
-                let card_w = ((ui.available_width()
-                    - card_gap * (pas_presets.len().saturating_sub(1)) as f32)
-                    / pas_presets.len().max(1) as f32)
-                    .floor()
-                    .max(96.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = card_gap;
-                    for &preset in pas_presets {
-                        let selected = self.choice == PlaceholderPresetChoice::Standard(preset);
-                        if draw_pas_foto_grid_card(ui, preset, selected, doc_is_landscape, card_w) {
-                            self.choice = PlaceholderPresetChoice::Standard(preset);
-                            self.error_message = None;
+                    // --- 1. Pilihan Preset Pas Foto (Kartu Pratinjau Grid Mini 2×3 cm, 3×4 cm, 4×6 cm) ---
+                    ui.label(
+                        RichText::new(tr("ph.section_pasfoto"))
+                            .size(10.5)
+                            .strong()
+                            .color(theme::text_secondary()),
+                    );
+                    let doc_is_landscape = document.width_mm() > document.height_mm();
+                    let pas_presets = CropPreset::pas_foto_presets();
+                    let card_gap = 8.0_f32;
+                    let card_w = ((ui.available_width()
+                        - card_gap * (pas_presets.len().saturating_sub(1)) as f32)
+                        / pas_presets.len().max(1) as f32)
+                        .floor()
+                        .max(96.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = card_gap;
+                        for &preset in pas_presets {
+                            let selected = self.choice == PlaceholderPresetChoice::Standard(preset);
+                            if draw_pas_foto_grid_card(
+                                ui,
+                                preset,
+                                selected,
+                                doc_is_landscape,
+                                card_w,
+                            ) {
+                                self.choice = PlaceholderPresetChoice::Standard(preset);
+                                self.error_message = None;
+                            }
                         }
-                    }
-                });
+                    });
 
-                // --- 2. Pilihan Preset Seri R (2R – 10R Jumbo) + Kustom (mm / cm) ---
-                ui.label(
-                    RichText::new(tr("ph.section_r"))
-                        .size(10.5)
-                        .strong()
-                        .color(theme::text_secondary()),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    for &preset in CropPreset::r_series_presets() {
-                        let selected = self.choice == PlaceholderPresetChoice::Standard(preset);
+                    // --- 2. Pilihan Preset Seri R (2R – 10R Jumbo) + Kustom (mm / cm) ---
+                    ui.label(
+                        RichText::new(tr("ph.section_r"))
+                            .size(10.5)
+                            .strong()
+                            .color(theme::text_secondary()),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for &preset in CropPreset::r_series_presets() {
+                            let selected = self.choice == PlaceholderPresetChoice::Standard(preset);
+                            if ui
+                                .selectable_label(selected, preset.short_label())
+                                .on_hover_text(preset.detailed_label())
+                                .clicked()
+                            {
+                                self.choice = PlaceholderPresetChoice::Standard(preset);
+                                self.error_message = None;
+                            }
+                        }
+                        let custom_sel = self.choice == PlaceholderPresetChoice::Custom;
                         if ui
-                            .selectable_label(selected, preset.short_label())
-                            .on_hover_text(preset.detailed_label())
+                            .selectable_label(custom_sel, tr("ph.section_custom"))
                             .clicked()
                         {
-                            self.choice = PlaceholderPresetChoice::Standard(preset);
+                            self.choice = PlaceholderPresetChoice::Custom;
                             self.error_message = None;
                         }
-                    }
-                    let custom_sel = self.choice == PlaceholderPresetChoice::Custom;
-                    if ui
-                        .selectable_label(custom_sel, tr("ph.section_custom"))
-                        .clicked()
-                    {
-                        self.choice = PlaceholderPresetChoice::Custom;
-                        self.error_message = None;
-                    }
-                });
+                    });
 
-                let active_unit = current_display_unit();
-                if self.choice == PlaceholderPresetChoice::Custom {
+                    let active_unit = current_display_unit();
+                    if self.choice == PlaceholderPresetChoice::Custom {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let min_val = active_unit.from_mm(MIN_LAYER_MM);
+                            let max_val = active_unit.from_mm(1000.0);
+
+                            let mut w_disp = active_unit.from_mm(self.custom_w_mm);
+                            let mut h_disp = active_unit.from_mm(self.custom_h_mm);
+
+                            ui.label(tr("newdoc.width"));
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut w_disp)
+                                        .speed(active_unit.drag_speed())
+                                        .range(min_val..=max_val)
+                                        .fixed_decimals(active_unit.decimals())
+                                        .suffix(active_unit.suffix()),
+                                )
+                                .changed()
+                            {
+                                self.custom_w_mm =
+                                    active_unit.to_mm(w_disp).clamp(MIN_LAYER_MM, 1000.0);
+                            }
+
+                            ui.label(tr("newdoc.height"));
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut h_disp)
+                                        .speed(active_unit.drag_speed())
+                                        .range(min_val..=max_val)
+                                        .fixed_decimals(active_unit.decimals())
+                                        .suffix(active_unit.suffix()),
+                                )
+                                .changed()
+                            {
+                                self.custom_h_mm =
+                                    active_unit.to_mm(h_disp).clamp(MIN_LAYER_MM, 1000.0);
+                            }
+
+                            ui.add_space(4.0);
+                            for unit in DisplayUnit::ALL {
+                                let active = active_unit == unit;
+                                let fill = if active {
+                                    theme::accent_amber_fill()
+                                } else {
+                                    theme::bg_control()
+                                };
+                                let stroke = if active {
+                                    Stroke::new(1.0, theme::accent_amber_border())
+                                } else {
+                                    Stroke::new(1.0, theme::border_subtle())
+                                };
+                                let col = if active {
+                                    theme::accent_amber()
+                                } else {
+                                    theme::text_secondary()
+                                };
+                                let btn = egui::Button::new(
+                                    RichText::new(unit.short_label())
+                                        .size(11.5)
+                                        .strong()
+                                        .color(col),
+                                )
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
+                                .min_size(Vec2::new(30.0, 22.0));
+                                if ui
+                                    .add(btn)
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    set_display_unit(unit);
+                                }
+                            }
+                        });
+                    }
+
+                    ui.separator();
+
+                    // --- 3. Orientasi, Jumlah Slot & Jarak ---
+                    egui::Grid::new("placeholder_opts_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label(tr("ph.orientation"));
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.landscape, false, tr("opt.portrait"));
+                                ui.selectable_value(&mut self.landscape, true, tr("opt.landscape"));
+                            });
+                            ui.end_row();
+
+                            ui.label(tr("ph.slot_count"));
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut self.slot_count)
+                                        .speed(0.5)
+                                        .range(1..=upper),
+                                );
+                                if ui.add(theme::bar_button(tr("ph.one_slot"))).clicked() {
+                                    self.slot_count = 1;
+                                }
+                                if ui
+                                    .add(theme::bar_button(format!(
+                                        "{} ({max_total})",
+                                        tr("ph.fill_full")
+                                    )))
+                                    .on_hover_text(format!("{cols} × {rows}"))
+                                    .clicked()
+                                    && max_total > 0
+                                {
+                                    self.slot_count = max_total;
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label(tr("ph.gap"));
+                            let mut gap_disp = active_unit.from_mm(self.gap_mm);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut gap_disp)
+                                        .speed(active_unit.drag_speed())
+                                        .range(0.0..=active_unit.from_mm(50.0))
+                                        .fixed_decimals(active_unit.decimals())
+                                        .suffix(active_unit.suffix()),
+                                )
+                                .changed()
+                            {
+                                self.gap_mm = active_unit.to_mm(gap_disp).clamp(0.0, 50.0);
+                            }
+                            ui.end_row();
+                        });
+
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let min_val = active_unit.from_mm(MIN_LAYER_MM);
-                        let max_val = active_unit.from_mm(1000.0);
-
-                        let mut w_disp = active_unit.from_mm(self.custom_w_mm);
-                        let mut h_disp = active_unit.from_mm(self.custom_h_mm);
-
-                        ui.label(tr("newdoc.width"));
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut w_disp)
-                                    .speed(active_unit.drag_speed())
-                                    .range(min_val..=max_val)
-                                    .fixed_decimals(active_unit.decimals())
-                                    .suffix(active_unit.suffix()),
-                            )
-                            .changed()
-                        {
-                            self.custom_w_mm = active_unit.to_mm(w_disp).clamp(MIN_LAYER_MM, 1000.0);
-                        }
-
-                        ui.label(tr("newdoc.height"));
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut h_disp)
-                                    .speed(active_unit.drag_speed())
-                                    .range(min_val..=max_val)
-                                    .fixed_decimals(active_unit.decimals())
-                                    .suffix(active_unit.suffix()),
-                            )
-                            .changed()
-                        {
-                            self.custom_h_mm = active_unit.to_mm(h_disp).clamp(MIN_LAYER_MM, 1000.0);
-                        }
-
-                        ui.add_space(4.0);
-                        for unit in DisplayUnit::ALL {
-                            let active = active_unit == unit;
-                            let fill = if active {
-                                theme::accent_amber_fill()
-                            } else {
-                                theme::bg_control()
-                            };
-                            let stroke = if active {
-                                Stroke::new(1.0, theme::accent_amber_border())
-                            } else {
-                                Stroke::new(1.0, theme::border_subtle())
-                            };
-                            let col = if active {
-                                theme::accent_amber()
-                            } else {
-                                theme::text_secondary()
-                            };
-                            let btn = egui::Button::new(
-                                RichText::new(unit.short_label())
-                                    .size(11.5)
-                                    .strong()
-                                    .color(col),
-                            )
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
-                            .min_size(Vec2::new(30.0, 22.0));
-                            if ui
-                                .add(btn)
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                set_display_unit(unit);
-                            }
-                        }
+                        ui.checkbox(&mut self.avoid_overlap, tr("ph.avoid_overlap"));
                     });
-                }
+                    if !self.avoid_overlap {
+                        ui.checkbox(&mut self.center_grid, tr("al.center"));
+                    }
 
-                ui.separator();
-
-                // --- 3. Orientasi, Jumlah Slot & Jarak ---
-                egui::Grid::new("placeholder_opts_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label(tr("ph.orientation"));
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.landscape, false, tr("opt.portrait"));
-                            ui.selectable_value(&mut self.landscape, true, tr("opt.landscape"));
-                        });
-                        ui.end_row();
-
-                        ui.label(tr("ph.slot_count"));
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut self.slot_count)
-                                    .speed(0.5)
-                                    .range(1..=upper),
+                    // --- 4. Ringkasan ---
+                    egui::Frame::group(ui.style())
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  {} {} \"{preset_label}\" ({})",
+                                    icons::INFO,
+                                    self.slot_count,
+                                    tr("layer.default.slot"),
+                                    active_unit.format_dims(slot_w, slot_h)
+                                ))
+                                .small(),
                             );
-                            if ui.add(theme::bar_button(tr("ph.one_slot"))).clicked() {
-                                self.slot_count = 1;
-                            }
-                            if ui
-                                .add(theme::bar_button(format!(
-                                    "{} ({max_total})",
-                                    tr("ph.fill_full")
-                                )))
-                                .on_hover_text(format!("{cols} × {rows}"))
-                                .clicked()
-                                && max_total > 0
-                            {
-                                self.slot_count = max_total;
-                            }
+                            ui.label(
+                                RichText::new(tr("ph.drag_hint"))
+                                    .small()
+                                    .color(theme::text_secondary()),
+                            );
                         });
-                        ui.end_row();
 
-                        ui.label(tr("ph.gap"));
-                        let mut gap_disp = active_unit.from_mm(self.gap_mm);
+                    if let Some(err) = &self.error_message {
+                        ui.colored_label(theme::icon_coral(), format!("{}  {err}", icons::WARNING));
+                    }
+
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         if ui
-                            .add(
-                                egui::DragValue::new(&mut gap_disp)
-                                    .speed(active_unit.drag_speed())
-                                    .range(0.0..=active_unit.from_mm(50.0))
-                                    .fixed_decimals(active_unit.decimals())
-                                    .suffix(active_unit.suffix()),
-                            )
-                            .changed()
+                            .add(theme::confirm_button(format!(
+                                "{}  {} ({})",
+                                icons::CHECK,
+                                tr("common.apply"),
+                                ShortcutAction::Confirm.label()
+                            )))
+                            .clicked()
                         {
-                            self.gap_mm = active_unit.to_mm(gap_disp).clamp(0.0, 50.0);
+                            submit_requested = true;
                         }
-                        ui.end_row();
+                        if ui
+                            .add(theme::cancel_button(format!(
+                                "{} ({})",
+                                tr("common.cancel"),
+                                ShortcutAction::Cancel.label()
+                            )))
+                            .clicked()
+                        {
+                            cancel_requested = true;
+                        }
                     });
-
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.avoid_overlap, tr("ph.avoid_overlap"));
-                });
-                if !self.avoid_overlap {
-                    ui.checkbox(&mut self.center_grid, tr("al.center"));
-                }
-
-                // --- 4. Ringkasan ---
-                egui::Frame::group(ui.style())
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(
-                            RichText::new(format!(
-                                "{}  {} slot \"{preset_label}\" ({})",
-                                icons::INFO,
-                                self.slot_count,
-                                active_unit.format_dims(slot_w, slot_h)
-                            ))
-                            .small(),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Seret file foto dari File Explorer langsung ke atas bingkai slot untuk mengisinya secara proporsional.",
-                            )
-                            .small()
-                            .color(theme::text_secondary()),
-                        );
-                    });
-
-                if let Some(err) = &self.error_message {
-                    ui.colored_label(theme::icon_coral(), format!("{}  {err}", icons::WARNING));
-                }
-
-                ui.add_space(6.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui
-                        .add(theme::confirm_button(format!(
-                            "{}  {} ({})",
-                            icons::CHECK,
-                            tr("common.apply"),
-                            ShortcutAction::Confirm.label()
-                        )))
-                        .clicked()
-                    {
-                        submit_requested = true;
-                    }
-                    if ui
-                        .add(theme::cancel_button(format!(
-                            "{} ({})",
-                            tr("common.cancel"),
-                            ShortcutAction::Cancel.label()
-                        )))
-                        .clicked()
-                    {
-                        cancel_requested = true;
-                    }
-                });
                 });
             });
 
@@ -411,10 +418,7 @@ impl PlaceholderDialog {
         if submit_requested {
             let positions_mm = self.compute_positions(document, slot_w, slot_h);
             if positions_mm.is_empty() {
-                self.error_message = Some(
-                    "Ukuran slot lebih besar dari ruang kosong kertas. Perkecil ukuran, ubah orientasi, atau matikan 'hindari menumpuk'."
-                        .to_owned(),
-                );
+                self.error_message = Some(tr("ph.err.too_big"));
                 return PlaceholderDialogResult::None;
             }
             self.open = false;
@@ -574,12 +578,7 @@ fn draw_pas_foto_grid_card(
     }
 
     // Label singkat tanpa "Pas Foto" dan tanpa tanda kurung: "2×3 cm", "3×4 cm", "4×6 cm"
-    let short_text = match preset {
-        CropPreset::PasFoto2x3 => "2×3 cm",
-        CropPreset::PasFoto3x4 => "3×4 cm",
-        CropPreset::PasFoto4x6 => "4×6 cm",
-        _ => preset.short_label(),
-    };
+    let short_text = preset.short_label();
     let text_col = if selected {
         theme::accent_amber()
     } else {

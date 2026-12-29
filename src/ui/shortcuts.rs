@@ -140,8 +140,11 @@ impl ShortcutAction {
     }
 }
 
-/// Label pintasan untuk geser kanvas sementara.
-pub const TEMP_PAN_SHORTCUT_LABEL: &str = "Tahan Spasi";
+/// Label pintasan untuk geser kanvas sementara sesuai bahasa aktif.
+#[must_use]
+pub fn temp_pan_shortcut_label() -> String {
+    crate::core::i18n::tr("shortcut.hold_space")
+}
 
 /// Pelacak keadaan tombol untuk memastikan `Ctrl+V` tetap terdeteksi
 /// meskipun clipboard berisi daftar file dari Windows File Explorer (`CF_HDROP`)

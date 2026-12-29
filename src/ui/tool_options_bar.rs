@@ -16,7 +16,7 @@ use crate::ui::canvas::{
     CanvasView, ColorSessionState, CropSessionState, FreeTransformState, TextSessionState,
 };
 use crate::ui::panels::PanelEvent;
-use crate::ui::shortcuts::{ShortcutAction, TEMP_PAN_SHORTCUT_LABEL};
+use crate::ui::shortcuts::{ShortcutAction, temp_pan_shortcut_label};
 use crate::ui::theme;
 use crate::ui::toolbar::Tool;
 
@@ -40,12 +40,13 @@ pub fn show_tool_options_bar(
         ui.spacing_mut().item_spacing.x = 7.0;
 
         // Prioritaskan sesi aktif (Crop / Warna / Ubah Ukuran / Teks), lalu alat terpilih.
+        let is_focused = canvas.has_saved_focus_camera();
         if let Some(cs) = crop_session.as_mut() {
-            event = show_crop_options(ui, cs);
+            event = show_crop_options(ui, cs, is_focused);
         } else if let Some(color_s) = color_session.as_mut() {
-            event = show_color_options(ui, color_s);
+            event = show_color_options(ui, color_s, is_focused);
         } else if let Some(ft) = free_transform.as_mut() {
-            event = show_free_transform_options(ui, ft);
+            event = show_free_transform_options(ui, ft, is_focused);
         } else if active_tool == Tool::Text || text_session.is_some() {
             event = show_text_options(ui, text_session, default_text_style);
         } else {
@@ -247,7 +248,7 @@ fn show_move_options(
 
     ui.separator();
 
-    ui.label(RichText::new("L").small().weak());
+    ui.label(RichText::new(tr("opt.w_short")).small().weak());
     if ui
         .add_enabled(
             editable,
@@ -286,7 +287,7 @@ fn show_move_options(
         };
     }
 
-    ui.label(RichText::new("T").small().weak());
+    ui.label(RichText::new(tr("opt.h_short")).small().weak());
     if ui
         .add_enabled(
             editable,
@@ -456,7 +457,11 @@ fn show_move_options(
 }
 
 /// Opsi untuk Mode Ubah Ukuran Bebas (`Ctrl+T`).
-fn show_free_transform_options(ui: &mut egui::Ui, ft: &mut FreeTransformState) -> PanelEvent {
+fn show_free_transform_options(
+    ui: &mut egui::Ui,
+    ft: &mut FreeTransformState,
+    is_focused: bool,
+) -> PanelEvent {
     let mut event = PanelEvent::None;
 
     theme::draw_tool_badge(ui, &tr("opt.badge.transform"));
@@ -471,7 +476,7 @@ fn show_free_transform_options(ui: &mut egui::Ui, ft: &mut FreeTransformState) -
     let mut input_w = unit.from_mm(ft.width_mm);
     let mut input_h = unit.from_mm(ft.height_mm);
 
-    ui.label(RichText::new("L").small().weak());
+    ui.label(RichText::new(tr("opt.w_short")).small().weak());
     let w_resp = ui.add(
         egui::DragValue::new(&mut input_w)
             .speed(unit.drag_speed())
@@ -497,7 +502,7 @@ fn show_free_transform_options(ui: &mut egui::Ui, ft: &mut FreeTransformState) -
         ft.link_aspect = !ft.link_aspect;
     }
 
-    ui.label(RichText::new("T").small().weak());
+    ui.label(RichText::new(tr("opt.h_short")).small().weak());
     let h_resp = ui.add(
         egui::DragValue::new(&mut input_h)
             .speed(unit.drag_speed())
@@ -540,12 +545,15 @@ fn show_free_transform_options(ui: &mut egui::Ui, ft: &mut FreeTransformState) -
     {
         event = PanelEvent::CancelFreeTransform;
     }
+    if focus_toggle_button(ui, is_focused) {
+        event = PanelEvent::ToggleFocusActiveEdit;
+    }
 
     event
 }
 
 /// Opsi modular untuk Alat Crop (`C`) — seluruh preset Pas Foto & 2R–10R Jumbo + L/Link/T.
-fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent {
+fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState, is_focused: bool) -> PanelEvent {
     let mut event = PanelEvent::None;
 
     theme::draw_tool_badge(ui, &tr("opt.badge.crop"));
@@ -554,15 +562,19 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
     let unit = current_display_unit();
     // Dropdown preset lengkap (Umum, Pas Foto, 2R–10R Jumbo)
     let combo_label = if let Some((cw, ch)) = cs.custom_size_mm {
-        format!("Kustom ({})", unit.format_compact_dims(cw, ch))
+        format!(
+            "{} ({})",
+            tr("paper.custom"),
+            unit.format_compact_dims(cw, ch)
+        )
     } else {
-        cs.preset.detailed_label().to_owned()
+        cs.preset.detailed_label()
     };
     egui::ComboBox::from_id_salt("crop_options_preset_combo")
         .width(195.0)
         .selected_text(combo_label)
         .show_ui(ui, |ui| {
-            ui.label(RichText::new("Umum").small().weak());
+            ui.label(RichText::new(tr("crop.section.general")).small().weak());
             for &preset in CropPreset::general_presets() {
                 let active = cs.custom_size_mm.is_none() && cs.preset == preset;
                 if ui
@@ -573,7 +585,7 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
                 }
             }
             ui.separator();
-            ui.label(RichText::new("Pas Foto").small().weak());
+            ui.label(RichText::new(tr("crop.section.id_photo")).small().weak());
             for &preset in CropPreset::pas_foto_presets() {
                 let active = cs.custom_size_mm.is_none() && cs.preset == preset;
                 if ui
@@ -584,7 +596,7 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
                 }
             }
             ui.separator();
-            ui.label(RichText::new("Cetak Foto (2R – 10R Jumbo)").small().weak());
+            ui.label(RichText::new(tr("crop.section.print_r")).small().weak());
             for &preset in CropPreset::r_series_presets() {
                 let active = cs.custom_size_mm.is_none() && cs.preset == preset;
                 if ui
@@ -602,7 +614,7 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
     let mut input_h = unit.from_mm(out_h);
     let current_ratio = if out_h > 1e-6 { out_w / out_h } else { 1.0 };
 
-    ui.label(RichText::new("L").small().weak());
+    ui.label(RichText::new(tr("opt.w_short")).small().weak());
     let w_resp = ui.add(
         egui::DragValue::new(&mut input_w)
             .speed(unit.drag_speed())
@@ -619,16 +631,16 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
     if ui
         .selectable_label(cs.link_size_ratio, link_icon)
         .on_hover_text(if cs.link_size_ratio {
-            "Terkunci (Link): ubah L otomatis menyesuaikan T"
+            tr("crop.link_on")
         } else {
-            "Bebas (Unlink): L dan T berdiri sendiri"
+            tr("crop.link_off")
         })
         .clicked()
     {
         cs.link_size_ratio = !cs.link_size_ratio;
     }
 
-    ui.label(RichText::new("T").small().weak());
+    ui.label(RichText::new(tr("opt.h_short")).small().weak());
     let h_resp = ui.add(
         egui::DragValue::new(&mut input_h)
             .speed(unit.drag_speed())
@@ -712,12 +724,19 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState) -> PanelEvent
     {
         event = PanelEvent::ResetLayerCrop(crop_layer_id);
     }
+    if focus_toggle_button(ui, is_focused) {
+        event = PanelEvent::ToggleFocusActiveEdit;
+    }
 
     event
 }
 
 /// Opsi modular untuk Alat Kecerahan, Kontras, dan Saturasi (`B`).
-fn show_color_options(ui: &mut egui::Ui, color_s: &mut ColorSessionState) -> PanelEvent {
+fn show_color_options(
+    ui: &mut egui::Ui,
+    color_s: &mut ColorSessionState,
+    is_focused: bool,
+) -> PanelEvent {
     let mut event = PanelEvent::None;
 
     theme::draw_tool_badge(ui, &tr("opt.badge.color"));
@@ -790,8 +809,34 @@ fn show_color_options(ui: &mut egui::Ui, color_s: &mut ColorSessionState) -> Pan
     {
         event = PanelEvent::CancelColorAdjust;
     }
+    if focus_toggle_button(ui, is_focused) {
+        event = PanelEvent::ToggleFocusActiveEdit;
+    }
 
     event
+}
+
+/// Tombol manual 1-klik **Fokus / Kembali** di Bar Opsi Alat saat mode Crop, Warna, atau Ubah Ukuran.
+fn focus_toggle_button(ui: &mut egui::Ui, is_focused: bool) -> bool {
+    let p = theme::palette();
+    let btn = if is_focused {
+        egui::Button::new(
+            RichText::new(format!("{} {}", icons::CORNERS_IN, tr("opt.focus_back")))
+                .size(11.5)
+                .strong()
+                .color(p.accent_amber),
+        )
+        .fill(p.accent_amber_soft)
+        .stroke(egui::Stroke::new(1.0, p.accent_amber_border))
+        .corner_radius(egui::CornerRadius::same(theme::CONTROL_RADIUS))
+        .min_size(egui::Vec2::new(0.0, theme::BAR_BTN_HEIGHT))
+    } else {
+        theme::bar_button(format!("{} {}", icons::CORNERS_OUT, tr("opt.focus")))
+    };
+    ui.add(btn)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr("opt.focus_tip"))
+        .clicked()
 }
 
 /// Opsi modular untuk Alat Teks (`T`).
@@ -1046,9 +1091,13 @@ fn show_hand_options(ui: &mut egui::Ui, canvas: &CanvasView) -> PanelEvent {
     event = show_zoom_controls_inline(ui, canvas, event);
     ui.separator();
     ui.label(
-        RichText::new(format!("{} • {TEMP_PAN_SHORTCUT_LABEL}", tr("tool.hand")))
-            .small()
-            .color(theme::text_secondary()),
+        RichText::new(format!(
+            "{} • {}",
+            tr("tool.hand"),
+            temp_pan_shortcut_label()
+        ))
+        .small()
+        .color(theme::text_secondary()),
     );
     event
 }
