@@ -1,6 +1,6 @@
-# Rencana Pengembangan DM Studio v5.0.4
+# Rencana Pengembangan DM Studio v5.0.5
 
-Dokumen ini menjadi panduan bertahap untuk rilis **DM Studio v5.0.4** (*PT. Diamond Inti Solusindo*). Setiap tahap tetap mengikuti aturan wajib `AGENTS.md`: satuan milimeter, non-destruktif (foto asli tidak pernah diubah), semua perubahan lewat `CommandManager` (Undo/Redo), proses berat di thread terpisah, 4 bahasa (`ID`/`EN`/`KR`/`CHN`), dukungan Tema Gelap/Terang, serta verifikasi bertahap `cargo test` sebelum pengecekan penuh (`cargo fmt`, `cargo clippy`, `cargo test`) menjelang rilis.
+Dokumen ini menjadi panduan bertahap untuk rilis **DM Studio v5.0.5** (*PT. Diamond Inti Solusindo*). Setiap tahap tetap mengikuti aturan wajib `AGENTS.md`: satuan milimeter, non-destruktif (foto asli tidak pernah diubah), semua perubahan lewat `CommandManager` (Undo/Redo), proses berat di thread terpisah, 4 bahasa (`ID`/`EN`/`KR`/`CHN`), dukungan Tema Gelap/Terang, serta verifikasi bertahap `cargo test` sebelum pengecekan penuh (`cargo fmt`, `cargo clippy`, `cargo test`) menjelang rilis.
 
 ---
 
@@ -71,8 +71,8 @@ Tambahkan struktur `LayerStyle` (dengan `#[serde(default)]` agar file `.dmps` v5
 
 ---
 
-## Tahap 5 — Integrasi Lengkap, Unit Test & Rilis `v5.0.4`
-- [ ] Perbarui nomor versi ke `5.0.4` (`Cargo.toml`, `src/ui/about_dialog.rs`, `installer/dm_studio.iss`, `README.md`, `.github/workflows/release.yml`).
+## Tahap 5 — Integrasi Lengkap, Unit Test & Rilis `v5.0.5`
+- [ ] Perbarui nomor versi ke `5.0.5` (`Cargo.toml`, `src/ui/about_dialog.rs`, `installer/dm_studio.iss`, `README.md`, `.github/workflows/release.yml`).
 - [ ] Sinkronkan semua kunci terjemahan baru ke `lang/ID.ini`, `lang/EN.ini`, `lang/KR.ini`, dan `lang/CHN.ini`.
 - [ ] Tambahkan seluruh fitur baru ke **Global Search Box (`Ctrl+K`)** dan **Pintasan Keyboard (`src/ui/shortcuts.rs`)**.
 - [ ] Pastikan tampilan 100% rapi di **Obsidian Dark** maupun **Studio Light**.
@@ -84,8 +84,8 @@ Tambahkan struktur `LayerStyle` (dengan `#[serde(default)]` agar file `.dmps` v5
 - [ ] Rilis otomatis lewat GitHub Actions:
   ```powershell
   git add .
-  git commit -m "Release DM Studio v5.0.4: Blending Options, Polaroid & Minimalist Effects"
+  git commit -m "Release DM Studio v5.0.5: Blending Options, Polaroid & Minimalist Effects"
   git push origin main
-  git tag v5.0.4
-  git push origin v5.0.4
+  git tag v5.0.5
+  git push origin v5.0.5
   ```
