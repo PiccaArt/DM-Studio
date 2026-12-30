@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DM Studio | Tata Letak dan Cetak Foto Presisi untuk Windows</title>
+  <meta name="description" content="DM Studio adalah aplikasi desktop Windows gratis berbasis Rust untuk menata dan mencetak foto dengan presisi milimeter, pengisian otomatis 36 slot, bingkai Polaroid, editor warna non-destruktif, dan pratinjau cetak real-time.">
+  <meta name="theme-color" content="#181818">
+  <link rel="icon" type="image/png" href="./logo.png">
+  <link rel="stylesheet" href="./style.css">
+  <script>
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem('dmstudio-theme');
+        if (savedTheme === 'light' || savedTheme === 'dark') {
+          document.documentElement.setAttribute('data-theme', savedTheme);
+        }
+        var savedLang = localStorage.getItem('dmstudio-lang');
+        if (savedLang === 'id' || savedLang === 'en') {
+          document.documentElement.setAttribute('lang', savedLang);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip_to_content">Lompat ke konten utama</a>
+
+  <header class="topbar" id="top">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#top" aria-label="DM Studio">
+        <img src="./logo.png" alt="" width="28" height="28" class="brand-logo" decoding="async">
+        <span class="brand-name">DM Studio</span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Navigasi utama">
+        <a href="#features" data-i18n="nav_features">Fitur</a>
+        <a href="#workspace" data-i18n="nav_workspace">Ruang Kerja</a>
+        <a href="#formats" data-i18n="nav_formats">Format</a>
+        <a href="#download" data-i18n="nav_download">Unduh</a>
+        <a href="https://github.com/PiccaArt/DM-Studio" target="_blank" rel="noopener noreferrer" class="nav-ext">
+          <span>GitHub</span>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M6 3.5H12.5V10M12.2 3.8L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>
+          </svg>
+        </a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="lang-switch" role="group" aria-label="Pilih bahasa">
+          <button type="button" class="lang-btn" data-set-lang="id" aria-pressed="true">ID</button>
+          <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="false">EN</button>
+        </div>
+
+        <button type="button" class="ctrl-btn" id="theme-toggle" aria-label="Ganti tema ke Studio Light" aria-pressed="false">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.4" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M10 2.5V4.4M10 15.6V17.5M2.5 10H4.4M15.6 10H17.5M4.7 4.7L6.1 6.1M13.9 13.9L15.3 15.3M15.3 4.7L13.9 6.1M6.1 13.9L4.7 15.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>
+          </svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.7 6.7 0 1 0 8.4 8.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          <span class="theme-label" data-i18n="theme_light_short">Terang</span>
+        </button>
+
+        <button type="button" class="menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer">
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3 5.5H17M3 10H17M3 14.5H17" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>
+          </svg>
+          <span data-i18n="menu_label">Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <nav class="mobile-nav" aria-label="Navigasi seluler">
+        <a href="#features" data-i18n="nav_features">Fitur</a>
+        <a href="#workspace" data-i18n="nav_workspace">Ruang Kerja</a>
+        <a href="#formats" data-i18n="nav_formats">Format</a>
+        <a href="#download" data-i18n="nav_download">Unduh</a>
+        <a href="https://github.com/PiccaArt/DM-Studio" target="_blank" rel="noopener noreferrer">
+          <span>GitHub</span>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M6 3.5H12.5V10M12.2 3.8L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>
+          </svg>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO: 5fr editorial copy left + 7fr floating studio window right -->
+    <section class="product-hero" aria-labelledby="hero-title">
+      <div class="wrap product-hero-grid">
+        <div class="product-hero-copy">
+          <img src="./logo.png" alt="Logo DM Studio" width="72" height="72" class="product-mark" decoding="async">
+
+          <h1 id="hero-title" class="display title-sweep">
+            <span data-i18n="hero_line1">Cetak foto presisi.</span>
+            <span class="display-light" data-i18n="hero_line2">Ukuran milimeter.</span>
+          </h1>
+
+          <p class="hero-subtitle" data-i18n="hero_subtitle">
+            Aplikasi desktop Rust native untuk studio cetak foto Windows. Susun pas foto, bingkai Polaroid, koreksi warna non-destruktif, ekspor PDF 1:1, dan cetak langsung ke printer.
+          </p>
+
+          <div class="hero-actions">
+            <a
+              class="btn btn-solid"
+              id="hero-installer-btn"
+              href="https://github.com/PiccaArt/DM-Studio/releases/latest"
+              rel="noopener noreferrer"
+              data-i18n="cta_installer"
+            >
+              Unduh Installer Windows (.exe)
+            </a>
+            <a
+              class="btn btn-quiet"
+              id="hero-portable-btn"
+              href="https://github.com/PiccaArt/DM-Studio/releases/latest"
+              rel="noopener noreferrer"
+              data-i18n="cta_portable"
+            >
+              Portabel (.zip)
+            </a>
+          </div>
+
+          <p class="release-line mono" aria-live="polite">
+            <span class="status-dot" id="release-status-dot" aria-hidden="true"></span>
+            <span id="hero-release-text" data-i18n="release_loading">Memuat rilis terbaru dari GitHub...</span>
+          </p>
+        </div>
+
+        <div class="product-hero-media">
+          <div class="hero-window-wrap" id="hero-window-wrap">
+            <button
+              type="button"
+              class="window-trigger"
+              data-open-lightbox="8"
+              aria-label="Perbesar tampilan ruang kerja DM Studio"
+              data-i18n-aria="hero_inspect_aria"
+            >
+              <span class="app-window" id="hero-app-window">
+                <img
+                  id="hero-window-img"
+                  src="./screenshots/9.png"
+                  alt="Ruang kerja DM Studio tema Obsidian Dark menampilkan foto beresolusi tinggi pada kertas A4 lanskap dengan panel Histogram RGB real-time"
+                  width="1366"
+                  height="768"
+                  fetchpriority="high"
+                  decoding="async"
+                  data-i18n-alt="hero_img_alt"
+                >
+              </span>
+            </button>
+            <canvas class="hero-particle-canvas" id="hero-particle-canvas" aria-hidden="true"></canvas>
+          </div>
+          <p class="media-caption" data-i18n="hero_caption">
+            Ruang kerja Obsidian Dark, penggaris sentimeter, dan Histogram RGB real-time. Klik untuk perbesar.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- EDITORIAL FEATURE CHAPTERS (Alternating 5fr:7fr and 7fr:5fr) -->
+    <div id="features">
+      <!-- CHAPTER 1: Docked Asset Editor -->
+      <section class="chapter" aria-labelledby="ch1-title">
+        <div class="wrap feature-grid">
+          <div class="feature-copy">
+            <p class="chapter-kicker mono" data-i18n="ch1_kicker">01 / EDITOR ASET</p>
+            <h2 id="ch1-title" class="h2 title-sweep" data-i18n="ch1_title">Potong, efek, dan warna. Tanpa merusak aslinya.</h2>
+            <p class="body" data-i18n="ch1_body">
+              Buka foto langsung dari baki Foto &amp; Aset ke ruang kerja penuh. Sesuaikan Exposure, Contrast, Highlights, Shadows, Temperature, hingga Sharpness sambil menggeser tirai Before/After, lalu terapkan ke semua salinan di kanvas dalam satu klik.
+            </p>
+            <div class="proof mono" data-i18n="ch1_proof">10 efek visual · 11 slider manual · File asli tidak pernah berubah</div>
+          </div>
+
+          <div class="feature-media">
+            <button
+              type="button"
+              class="window-trigger"
+              data-open-lightbox="2"
+              aria-label="Perbesar Editor Aset DM Studio"
+              data-i18n-aria="ch1_inspect_aria"
+            >
+              <span class="app-window">
+                <img
+                  src="./screenshots/3.png"
+                  alt="Editor Aset tersemat DM Studio menampilkan galeri efek visual dan tirai geser Original versus Black &amp; White"
+                  width="1366"
+                  height="768"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 2 (REVERSED): Photos Tray & Auto-Fill -->
+      <section class="chapter" aria-labelledby="ch2-title">
+        <div class="wrap feature-grid is-reversed">
+          <div class="feature-copy">
+            <p class="chapter-kicker mono" data-i18n="ch2_kicker">02 / PENGISIAN OTOMATIS</p>
+            <h2 id="ch2-title" class="h2 title-sweep" data-i18n="ch2_title">Impor sekali. Isi 36 slot pas foto dalam satu klik.</h2>
+            <p class="body" data-i18n="ch2_body">
+              Kumpulkan semua foto pelanggan di panel Foto &amp; Aset atau tempel langsung dari WhatsApp lewat Ctrl+V. Atur jumlah cetak (Qty) lalu tekan Auto-Fill untuk mengisi seluruh Placeholder kosong secara berurutan, lengkap dengan pencocokan rotasi otomatis.
+            </p>
+            <div class="proof mono" data-i18n="ch2_proof">Auto-Fill · Rotasi 90° / 180° / 270° · 1 langkah Ctrl+Z</div>
+          </div>
+
+          <div class="feature-media">
+            <button
+              type="button"
+              class="window-trigger"
+              data-open-lightbox="3"
+              aria-label="Perbesar tampilan 36 pas foto Auto-Fill"
+              data-i18n-aria="ch2_inspect_aria"
+            >
+              <span class="app-window">
+                <img
+                  src="./screenshots/4.png"
+                  alt="36 pas foto ukuran 3x4 cm tersusun rapi di atas kertas A4 bersama panel Foto dan Aset"
+                  width="1366"
+                  height="768"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 3: Full-Screen Print Preview + Compact Print Dialog Switcher -->
+      <section class="chapter" aria-labelledby="ch3-title">
+        <div class="wrap feature-grid">
+          <div class="feature-copy">
+            <p class="chapter-kicker mono" data-i18n="ch3_kicker">03 / CETAK &amp; PRATINJAU</p>
+            <h2 id="ch3-title" class="h2 title-sweep" data-i18n="ch3_title">Cek batas printer sebelum tinta menyentuh kertas.</h2>
+            <p class="body" data-i18n="ch3_body">
+              Periksa posisi dokumen terhadap batas margin fisik printer dalam pratinjau layar penuh dengan jangkar 9 titik. Di dialog Ctrl+P, status printer dibaca langsung dari spooler Windows agar printer yang offline langsung terlihat jelas.
+            </p>
+
+            <div class="inline-switch" role="tablist" aria-label="Pilih tampilan cetak">
+              <button type="button" class="switch-tab" role="tab" id="print-tab-preview" aria-selected="true" aria-controls="print-stage-img" data-print-view="preview" data-i18n="ch3_tab_preview">
+                Pratinjau Layar Penuh
+              </button>
+              <button type="button" class="switch-tab" role="tab" id="print-tab-dialog" aria-selected="false" aria-controls="print-stage-img" tabindex="-1" data-print-view="dialog" data-i18n="ch3_tab_dialog">
+                Dialog Cetak (Ctrl+P)
+              </button>
+            </div>
+
+            <div class="proof mono" id="ch3-proof" data-i18n="ch3_proof_preview">Jangkar 9 titik · Peringatan batas tak tercetak · Skala 100% mm</div>
+          </div>
+
+          <div class="feature-media">
+            <button
+              type="button"
+              class="window-trigger"
+              id="print-lightbox-trigger"
+              data-open-lightbox="5"
+              aria-label="Perbesar tampilan Pratinjau Cetak"
+              data-i18n-aria="ch3_inspect_aria"
+            >
+              <span class="app-window">
+                <img
+                  id="print-stage-img"
+                  src="./screenshots/6.png"
+                  alt="Pratinjau cetak layar penuh DM Studio menampilkan batas margin printer dan pengaturan skala"
+                  width="1366"
+                  height="768"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 4 (REVERSED): Polaroid Print Frames & Direct On-Canvas Text -->
+      <section class="chapter" aria-labelledby="ch4-title">
+        <div class="wrap feature-grid is-reversed">
+          <div class="feature-copy">
+            <p class="chapter-kicker mono" data-i18n="ch4_kicker">04 / POLAROID &amp; TEKS</p>
+            <h2 id="ch4-title" class="h2 title-sweep" data-i18n="ch4_title">Bingkai Polaroid siap potong. Ketik langsung di kertas.</h2>
+            <p class="body" data-i18n="ch4_body">
+              Buat lembaran Polaroid 2R Studio, Instax Mini, Instax Square, Instax Wide, hingga Classic dengan warna kertas pilihan dan garis potong tipis 0,15 mm. Tulis catatan langsung di atas kanvas memakai font sistem Windows dengan pratinjau huruf asli.
+            </p>
+            <div class="proof mono" data-i18n="ch4_proof">6 preset Polaroid · 4 template A4 siap pakai · Font sistem .ttf / .otf</div>
+          </div>
+
+          <div class="feature-media">
+            <button
+              type="button"
+              class="window-trigger"
+              data-open-lightbox="6"
+              aria-label="Perbesar tampilan Polaroid dan Teks Langsung"
+              data-i18n-aria="ch4_inspect_aria"
+            >
+              <span class="app-window">
+                <img
+                  src="./screenshots/7.png"
+                  alt="Template Polaroid 2R Studio di kertas A4 dengan teks langsung di kanvas dan panel Layer"
+                  width="1366"
+                  height="768"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- WORKSPACE: 3D INTERACTIVE 12-SCREENSHOT STACK + DARK/LIGHT PARITY -->
+    <section class="chapter workspace-band" id="workspace" aria-labelledby="ws-title">
+      <div class="wrap">
+        <div class="band-head">
+          <div>
+            <h2 id="ws-title" class="h2 title-sweep" data-i18n="ws_title">Alat studio lengkap. 12 tampilan nyata.</h2>
+            <p class="body" data-i18n="ws_body">
+              Arahkan kursor ke tumpukan kartu untuk merentangkan seluruh 12 tangkapan layar aplikasi, lalu klik kartu mana saja untuk membuka pratinjau layar penuh.
+            </p>
+          </div>
+          <div class="deck-actions">
+            <button type="button" class="btn btn-quiet btn-sm" id="deck-spread-btn" aria-pressed="false" data-i18n="deck_spread">
+              Rentangkan tumpukan
+            </button>
+            <button type="button" class="btn btn-solid btn-sm" data-open-lightbox="0" data-i18n="ws_open_all">
+              Buka pratinjau penuh
+            </button>
+          </div>
+        </div>
+
+        <div class="deck-stage" id="deck-stage">
+          <div class="deck-3d" id="deck-3d" role="group" aria-label="Tumpukan 12 tangkapan layar DM Studio">
+            <button type="button" class="deck-card" style="--i:0" data-open-lightbox="0" data-cap-key="cap_1">
+              <img src="./screenshots/1.png" alt="Pemilih Warna 4 Mode" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">01</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:1" data-open-lightbox="1" data-cap-key="cap_2">
+              <img src="./screenshots/2.png" alt="Template Cetak Siap Pakai" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">02</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:2" data-open-lightbox="2" data-cap-key="cap_3">
+              <img src="./screenshots/3.png" alt="Editor Aset dan Tirai Before/After" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">03</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:3" data-open-lightbox="3" data-cap-key="cap_4">
+              <img src="./screenshots/4.png" alt="Auto-Fill 36x Pas Foto 3x4 cm" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">04</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:4" data-open-lightbox="4" data-cap-key="cap_5">
+              <img src="./screenshots/5.png" alt="Dialog Cetak dan Mini Preview" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">05</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:5" data-open-lightbox="5" data-cap-key="cap_6">
+              <img src="./screenshots/6.png" alt="Pratinjau Cetak Layar Penuh" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">06</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:6" data-open-lightbox="6" data-cap-key="cap_7">
+              <img src="./screenshots/7.png" alt="Bingkai Polaroid dan Teks Langsung" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">07</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:7" data-open-lightbox="7" data-cap-key="cap_8">
+              <img src="./screenshots/8.png" alt="Panel Transformasi 9 Titik" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">08</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:8" data-open-lightbox="8" data-cap-key="cap_9">
+              <img src="./screenshots/9.png" alt="Kanvas Resolusi Tinggi dan Histogram RGB" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">09</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:9" data-open-lightbox="9" data-cap-key="cap_10">
+              <img src="./screenshots/10.png" alt="4 Bahasa Langsung (ID / EN / KR / CHN)" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">10</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:10" data-open-lightbox="10" data-cap-key="cap_11">
+              <img src="./screenshots/11.png" alt="Panel Modular (Obsidian Dark)" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">11</span>
+            </button>
+            <button type="button" class="deck-card" style="--i:11" data-open-lightbox="11" data-cap-key="cap_12">
+              <img src="./screenshots/12.png" alt="Panel Modular (Studio Light)" width="1366" height="768" loading="lazy" decoding="async">
+              <span class="deck-card-tag mono">12</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="deck-readout" aria-live="polite">
+          <span class="deck-readout-index mono" id="deck-readout-index">01 / 12</span>
+          <span class="deck-readout-title" id="deck-readout-title" data-i18n="deck_hint">Arahkan kursor atau klik kartu mana saja untuk pratinjau penuh.</span>
+        </div>
+
+        <!-- Dark & Light Modular Panel Parity -->
+        <div class="parity-block">
+          <div class="band-head parity-head">
+            <div>
+              <h3 class="h2-s" data-i18n="parity_title">Panel mengambang. Tema Gelap dan Terang setara.</h3>
+              <p class="body" data-i18n="parity_body">
+                Lepaskan panel Layer, Foto, Warna, atau Transformasi ke posisi bebas, lalu ganti antara Obsidian Dark dan Studio Light dengan Ctrl+Shift+L.
+              </p>
+            </div>
+            <button type="button" class="btn btn-quiet" id="parity-theme-btn" data-i18n="parity_try_theme">
+              Coba ganti tema halaman ini
+            </button>
+          </div>
+
+          <div class="parity-grid">
+            <figure class="tool-shot">
+              <button type="button" class="window-trigger" data-open-lightbox="10" aria-label="Perbesar panel mengambang Obsidian Dark">
+                <span class="app-window app-window-sm">
+                  <img src="./screenshots/11.png" alt="Panel mengambang modular DM Studio dalam tema Obsidian Dark" width="1366" height="768" loading="lazy" decoding="async">
+                </span>
+              </button>
+              <figcaption>
+                <span class="parity-label">Obsidian Dark</span>
+                <span class="tool-desc" data-i18n="parity_dark_note">Abu-abu karbon netral tanpa bias biru untuk koreksi warna akurat.</span>
+              </figcaption>
+            </figure>
+
+            <figure class="tool-shot">
+              <button type="button" class="window-trigger" data-open-lightbox="11" aria-label="Perbesar panel mengambang Studio Light">
+                <span class="app-window app-window-sm">
+                  <img src="./screenshots/12.png" alt="Panel mengambang modular DM Studio dalam tema Studio Light" width="1366" height="768" loading="lazy" decoding="async">
+                </span>
+              </button>
+              <figcaption>
+                <span class="parity-label">Studio Light</span>
+                <span class="tool-desc" data-i18n="parity_light_note">Permukaan terang kontras tinggi untuk studio dengan pencahayaan kuat.</span>
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRINT FORMATS & OUTPUT -->
+    <section class="chapter" id="formats" aria-labelledby="formats-title">
+      <div class="wrap">
+        <div class="formats-block">
+          <div class="formats-intro">
+            <h2 id="formats-title" class="h2-s title-sweep" data-i18n="formats_title">Mendukung ukuran cetak yang Anda pakai. Menyimpan hasil yang Anda butuhkan.</h2>
+            <p class="body" data-i18n="formats_body">
+              Semua posisi dan ukuran disimpan dalam milimeter (px = mm / 25,4 × DPI, bawaan 300 DPI). Pratinjau memakai thumbnail ringan agar kanvas tetap responsif, sementara PDF dan cetak dirender pada resolusi penuh.
+            </p>
+          </div>
+
+          <div class="formats-columns">
+            <div class="format-group">
+              <h3 class="label" data-i18n="fmt_paper_label">Ukuran kertas &amp; foto</h3>
+              <ul class="chip-list mono">
+                <li>A6</li>
+                <li>A5</li>
+                <li>A4</li>
+                <li>A3</li>
+                <li>A3+</li>
+                <li>A2</li>
+                <li>B5</li>
+                <li>B4</li>
+                <li>Letter</li>
+                <li>Legal</li>
+                <li>F4 / Folio</li>
+                <li>Tabloid</li>
+                <li>2R – 10R Jumbo</li>
+                <li>2×3 / 3×4 / 4×6 cm</li>
+                <li data-i18n="fmt_custom">Kustom (mm/cm/m)</li>
+              </ul>
+            </div>
+
+            <div class="format-group">
+              <h3 class="label" data-i18n="fmt_io_label">Impor, proyek &amp; keluaran</h3>
+              <ul class="chip-list mono">
+                <li>JPG / PNG / WebP</li>
+                <li>BMP / TIFF / GIF</li>
+                <li>Clipboard Ctrl+V</li>
+                <li>.dmps Project</li>
+                <li>PDF 1:1 (300 DPI)</li>
+                <li>Windows Direct Print</li>
+                <li>Crop Marks</li>
+                <li>Polaroid 0.15 mm</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FREE / OFFLINE STATEMENT + LIVE DOWNLOAD -->
+    <section class="chapter download-band" id="download" aria-labelledby="free-title">
+      <div class="wrap">
+        <div class="statement-card">
+          <div class="statement-main">
+            <h2 id="free-title" class="h2 title-sweep" data-i18n="free_title">DM Studio gratis. Foto Anda tetap di komputer Anda.</h2>
+            <p class="body" data-i18n="free_body">
+              Tanpa langganan, tanpa akun login, dan tanpa mengunggah foto pelanggan ke server mana pun. Berjalan sepenuhnya offline sebagai aplikasi Windows native yang dibangun dengan Rust.
+            </p>
+          </div>
+
+          <div class="download-area">
+            <div class="download-head">
+              <h3 class="h3" data-i18n="download_title">Unduh untuk Windows 10 / 11 (64-bit)</h3>
+              <span class="release-tag mono" id="download-version-label" aria-live="polite" data-i18n="release_loading_short">Memuat rilis...</span>
+            </div>
+
+            <div class="release-alert" id="release-error-box" hidden role="status">
+              <p data-i18n="release_error_msg">
+                API GitHub tidak dapat dihubungi saat ini atau terkena batas permintaan sementara. Anda tetap dapat mengunduh versi terbaru langsung dari halaman GitHub Releases.
+              </p>
+              <div class="release-alert-actions">
+                <button type="button" class="btn btn-quiet btn-sm" id="retry-release-btn" data-i18n="release_retry">Coba muat ulang</button>
+                <a class="btn btn-quiet btn-sm" href="https://github.com/PiccaArt/DM-Studio/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="release_open_gh">Buka GitHub Releases</a>
+              </div>
+            </div>
+
+            <div class="package-grid">
+              <article class="package-card package-primary">
+                <div class="package-top">
+                  <h4 data-i18n="pkg_inst_title">Windows Installer</h4>
+                  <span class="mono pkg-ext">.exe · x64</span>
+                </div>
+                <p data-i18n="pkg_inst_desc">
+                  Pemasangan standar dengan pintasan Start Menu, opsi ikon Desktop, dan asosiasi otomatis file proyek .dmps.
+                </p>
+                <p class="pkg-file mono" id="pkg-installer-info" data-i18n="pkg_detecting">Mendeteksi berkas terbaru...</p>
+                <a
+                  class="btn btn-solid"
+                  id="pkg-installer-link"
+                  href="https://github.com/PiccaArt/DM-Studio/releases/latest"
+                  rel="noopener noreferrer"
+                  data-i18n="cta_installer"
+                >
+                  Unduh Installer Windows (.exe)
+                </a>
+              </article>
+
+              <article class="package-card">
+                <div class="package-top">
+                  <h4 data-i18n="pkg_port_title">Versi Portabel</h4>
+                  <span class="mono pkg-ext">.zip · x64</span>
+                </div>
+                <p data-i18n="pkg_port_desc">
+                  Tanpa instalasi dan tanpa mengubah registri Windows. Ekstrak ke folder mana saja atau flashdisk, lalu jalankan DM Studio.exe.
+                </p>
+                <p class="pkg-file mono" id="pkg-portable-info" data-i18n="pkg_detecting">Mendeteksi berkas terbaru...</p>
+                <a
+                  class="btn btn-quiet"
+                  id="pkg-portable-link"
+                  href="https://github.com/PiccaArt/DM-Studio/releases/latest"
+                  rel="noopener noreferrer"
+                  data-i18n="cta_portable_full"
+                >
+                  Unduh Versi Portabel (.zip)
+                </a>
+              </article>
+            </div>
+
+            <div class="source-row">
+              <div>
+                <h4 data-i18n="source_title">Bangun dari kode sumber</h4>
+                <p data-i18n="source_desc">Memerlukan Rust stable (Windows MSVC toolchain).</p>
+              </div>
+              <pre class="code-block"><code>git clone https://github.com/PiccaArt/DM-Studio.git
+cd DM-Studio
+cargo run --release</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <div class="footer-mark">
+          <img src="./logo.png" alt="" width="24" height="24" decoding="async">
+          <strong>DM Studio</strong>
+        </div>
+        <p data-i18n="footer_company">Dikembangkan oleh PT. Diamond Inti Solusindo, Semarang, Jawa Tengah, Indonesia.</p>
+        <p class="footer-copy">&copy; 2025 - 2026 PT. Diamond Inti Solusindo.</p>
+      </div>
+
+      <nav class="footer-links" aria-label="Tautan proyek">
+        <a href="https://github.com/PiccaArt/DM-Studio" target="_blank" rel="noopener noreferrer" data-i18n="foot_repo">Repositori GitHub</a>
+        <a href="https://github.com/PiccaArt/DM-Studio/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="foot_releases">Rilis Terbaru</a>
+        <a href="https://github.com/PiccaArt/DM-Studio/issues" target="_blank" rel="noopener noreferrer" data-i18n="foot_issues">Laporkan Masalah</a>
+        <a href="https://github.com/PiccaArt/DM-Studio/blob/main/THIRD_PARTY_LICENSES.txt" target="_blank" rel="noopener noreferrer" data-i18n="foot_licenses">Lisensi Pihak Ketiga</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Native <dialog> Lightbox for inspecting all 12 real screenshots -->
+  <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-caption">
+    <div class="lightbox-inner">
+      <div class="lightbox-bar">
+        <span class="mono" id="lightbox-counter">1 / 12</span>
+        <p id="lightbox-caption"></p>
+        <div class="lightbox-controls">
+          <button type="button" class="ctrl-btn" id="lightbox-prev" aria-label="Gambar sebelumnya" data-i18n-aria="lb_prev">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="square"/>
+            </svg>
+          </button>
+          <button type="button" class="ctrl-btn" id="lightbox-next" aria-label="Gambar berikutnya" data-i18n-aria="lb_next">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="square"/>
+            </svg>
+          </button>
+          <button type="button" class="ctrl-btn" id="lightbox-close" aria-label="Tutup pratinjau" data-i18n-aria="lb_close">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="square"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lightbox-img" src="./screenshots/9.png" alt="" width="1366" height="768">
+      </div>
+      <div class="lightbox-strip" id="lightbox-strip" role="group" aria-label="Pilih tangkapan layar"></div>
+    </div>
+  </dialog>
+</body>
+</html>
