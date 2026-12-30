@@ -115,7 +115,7 @@ cargo test
 
 ## Developer
 
-- **Application**: DM Studio `v5.0.4`
+- **Application**: DM Studio `v5.0.4` or Latest
 - **Developer**: PT. Diamond Inti Solusindo — Semarang, Jawa Tengah, Indonesia
 - **Copyright**: © 2025 - 2026 PT. Diamond Inti Solusindo
 - **Technology**: Rust Native (`eframe`/`egui`) + Antigravity IDE Colab
