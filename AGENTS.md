@@ -26,7 +26,14 @@ Aplikasi desktop Windows untuk menata dan mencetak foto. Tampilan mirip Photosho
 - Hindari `unwrap()`. Tampilkan pesan error kepada pengguna.
 
 ## Toolbar
-Ikon egui-phosphor, setiap tombol punya tooltip Bahasa Indonesia.
+Ikon egui-phosphor, setiap tombol punya tooltip sesuai bahasa aktif.
+
+## Anti-Slop UI (Wajib — lihat `.agents/rules/ui-anti-slop.md`)
+- Semua warna UI wajib dari `src/ui/theme.rs` (`theme::palette()`), dilarang hardcode warna norak/gradien AI generik, wajib kontras rapi di tema Gelap & Terang.
+- Gaya studio tenang ala Photoshop/CorelDRAW: tanpa kartu bertumpuk berlebihan, tanpa teks ramai di atas kanvas/placeholder, tanpa animasi/bar melayang yang memaksa muncul (default MATI, opsional via menu Tampilan).
+- Tinggi tombol (`DIALOG_BTN_HEIGHT` / `BAR_BTN_HEIGHT`), ukuran ikon, radius sudut, dan perataan vertikal ikon–teks wajib seragam & presisi.
+- Nol teks UI hardcode: setiap teks baru wajib pakai `tr("...")` dan masuk ke 4 bahasa (`lang/ID.ini`, `lang/EN.ini`, `lang/KR.ini`, `lang/CHN.ini`).
+- Indikator/status (mis. printer) wajib membaca data nyata, bukan teks tempelan.
 
 ## Tempel gambar (fitur penting)
 - Ctrl+V dan menu Edit > Tempel menambahkan gambar clipboard sebagai layer baru di tengah kertas.

@@ -77,8 +77,9 @@ impl Default for CropRect {
 }
 
 /// Preset rasio dan ukuran cetak foto untuk Alat Crop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CropPreset {
+    #[default]
     Free,
     Original,
     PasFoto2x3,

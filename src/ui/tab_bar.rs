@@ -144,10 +144,11 @@ pub fn show_top_toolbar(
         ui.separator();
         ui.add_space(2.0);
 
+        let neutral_icon = p.text_primary;
         if quick_icon_btn(
             ui,
             icons::FILE_PLUS,
-            p.text_primary,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.new_tip"),
@@ -160,7 +161,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::FOLDER_OPEN,
-            p.icon_amber,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.open_tip"),
@@ -173,7 +174,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::FLOPPY_DISK,
-            p.icon_sky,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.save_tip"),
@@ -186,7 +187,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::SLIDERS_HORIZONTAL,
-            p.icon_cyan,
+            neutral_icon,
             tr("tabbar.paper_tip"),
             quick.has_document,
         ) {
@@ -200,7 +201,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::ARROW_COUNTER_CLOCKWISE,
-            p.icon_amber,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.undo_tip"),
@@ -213,7 +214,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::ARROW_CLOCKWISE,
-            p.icon_emerald,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.redo_tip"),
@@ -231,7 +232,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::MAGNIFYING_GLASS_PLUS,
-            p.icon_sky,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.zoom_in_tip"),
@@ -244,7 +245,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::MAGNIFYING_GLASS_MINUS,
-            p.icon_sky,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.zoom_out_tip"),
@@ -257,7 +258,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::FRAME_CORNERS,
-            p.icon_cyan,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.zoom_fit_tip"),
@@ -310,22 +311,20 @@ pub fn show_top_toolbar(
         ui.separator();
         ui.add_space(2.0);
 
-        // Tombol Pil menonjol untuk fitur andalan "Susun Otomatis"
+        // Tombol ringkas untuk fitur "Susun Otomatis" (netral seragam)
         {
             let enabled = quick.has_layers;
-            let (fill, stroke, icon_col, text_col) = if enabled {
+            let (fill, stroke, text_col) = if enabled {
                 (
-                    p.accent_amber_soft,
-                    Stroke::new(1.0, p.accent_amber_border),
-                    p.accent_amber,
+                    p.bg_control,
+                    Stroke::new(1.0, p.border_subtle),
                     p.text_primary,
                 )
             } else {
                 (
-                    p.bg_control,
+                    p.bg_input,
                     Stroke::new(1.0, p.border_subtle),
                     p.icon_disabled,
-                    p.text_muted,
                 )
             };
             let pill_resp = ui
@@ -338,12 +337,11 @@ pub fn show_top_toolbar(
                             tr("tabbar.auto_layout_pill")
                         ))
                         .size(11.5)
-                        .strong()
                         .color(text_col),
                     )
                     .fill(fill)
                     .stroke(stroke)
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
                     .min_size(Vec2::new(0.0, 24.0)),
                 )
                 .on_hover_text(format!(
@@ -351,7 +349,6 @@ pub fn show_top_toolbar(
                     tr("tabbar.auto_layout_tip"),
                     ShortcutAction::AutoLayout.label()
                 ));
-            let _ = icon_col;
             if enabled {
                 let pill_resp = pill_resp.on_hover_cursor(CursorIcon::PointingHand);
                 if pill_resp.clicked() {
@@ -362,7 +359,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::EXPORT,
-            p.icon_cyan,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.export_pdf_tip"),
@@ -375,7 +372,7 @@ pub fn show_top_toolbar(
         if quick_icon_btn(
             ui,
             icons::PRINTER,
-            p.icon_amber,
+            neutral_icon,
             format!(
                 "{} ({})",
                 tr("tabbar.print_tip"),
@@ -418,11 +415,11 @@ pub fn show_top_toolbar(
             let (theme_glyph, theme_col, tip_key) = if is_light {
                 (
                     icons_fill::MOON_STARS,
-                    Color32::from_rgb(56, 78, 152),
+                    p.text_primary,
                     "theme.toggle_to_dark",
                 )
             } else {
-                (icons_fill::SUN, p.accent_amber, "theme.toggle_to_light")
+                (icons_fill::SUN, p.text_primary, "theme.toggle_to_light")
             };
             ui.painter().text(
                 theme_center - Vec2::new(0.0, 0.6),
@@ -764,21 +761,9 @@ pub fn show_document_tabs_strip(
                                                 )
                                                 .on_hover_text(&tab.subtitle);
 
-                                            let sub_resp = ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&tab.subtitle)
-                                                        .size(10.0)
-                                                        .color(p.text_muted),
-                                                )
-                                                .selectable(false)
-                                                .sense(Sense::click()),
-                                            );
-
-                                            let tab_clicked =
-                                                title_resp.clicked() || sub_resp.clicked();
-                                            let tab_middle_clicked = title_resp
-                                                .clicked_by(egui::PointerButton::Middle)
-                                                || sub_resp.clicked_by(egui::PointerButton::Middle);
+                                            let tab_clicked = title_resp.clicked();
+                                            let tab_middle_clicked =
+                                                title_resp.clicked_by(egui::PointerButton::Middle);
 
                                             if tab_middle_clicked {
                                                 event = TabBarEvent::CloseTab(idx);

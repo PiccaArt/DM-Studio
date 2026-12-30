@@ -36,6 +36,7 @@ pub enum ShortcutAction {
     FlipVertical,
     AutoLayout,
     AddPlaceholder,
+    AddPolaroid,
     ToggleCutMarks,
     NudgeLeft { large: bool },
     NudgeRight { large: bool },
@@ -103,6 +104,7 @@ impl ShortcutAction {
             Self::FlipVertical => "Alt+V",
             Self::AutoLayout => "Ctrl+L",
             Self::AddPlaceholder => "Ctrl+Shift+P",
+            Self::AddPolaroid => "Ctrl+Shift+O",
             Self::ToggleCutMarks => "Ctrl+Shift+G",
             Self::NudgeLeft { large: false }
             | Self::NudgeRight { large: false }
@@ -193,6 +195,9 @@ impl ShortcutTracker {
             }
             if input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P) {
                 actions.push(ShortcutAction::AddPlaceholder);
+            }
+            if input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O) {
+                actions.push(ShortcutAction::AddPolaroid);
             }
             if input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Tab) {
                 actions.push(ShortcutAction::PrevTab);

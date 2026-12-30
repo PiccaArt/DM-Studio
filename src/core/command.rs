@@ -11,6 +11,7 @@ use crate::core::image_asset::{
     ImageAsset, ImageAssetId, ImageOrigin, LoadedImageData, compute_initial_layer_rect_mm,
 };
 use crate::core::layout::LayerAlignment;
+use crate::core::polaroid::PolaroidFrame;
 use crate::core::text::TextLayerData;
 use crate::core::transform::{
     LayerTransformSpec, TransformOperation, compute_group_transform_steps,
@@ -186,6 +187,14 @@ pub enum DocumentCommand {
     },
     /// Menghapus satu aset foto dari baki jika tidak sedang dipakai oleh layer mana pun.
     RemoveUnusedAsset { asset_id: ImageAssetId },
+    /// Memperbarui setelan bawaan Crop & Warna pada satu aset di Panel Foto & Aset,
+    /// dengan opsi menerapkan (override) ke seluruh layer kanvas yang memakai aset tersebut.
+    UpdateAssetDefaults {
+        asset_id: ImageAssetId,
+        crop: CropRect,
+        color: ColorAdjustments,
+        apply_to_canvas: bool,
+    },
     /// Menambahkan garis bantu (*Guideline*) baru pada posisi milimeter tertentu.
     AddGuide {
         orientation: GuideOrientation,
@@ -195,6 +204,19 @@ pub enum DocumentCommand {
     MoveGuide { guide_id: GuideId, position_mm: f64 },
     /// Menghapus satu garis bantu (*Guideline*) berdasarkan ID.
     RemoveGuide { guide_id: GuideId },
+    /// Menambahkan satu atau beberapa bingkai Placeholder Polaroid siap pakai.
+    AddPolaroidLayers {
+        preset_label: String,
+        width_mm: f64,
+        height_mm: f64,
+        positions_mm: Vec<(f64, f64)>,
+        frame: PolaroidFrame,
+    },
+    /// Memasang, memperbarui, atau melepas (`None`) bingkai Polaroid pada layer terpilih.
+    SetLayersPolaroid {
+        layer_ids: Vec<LayerId>,
+        frame: Option<PolaroidFrame>,
+    },
     /// Menghapus seluruh garis bantu (*Guideline*) di dokumen.
     ClearAllGuides,
 }
@@ -260,9 +282,13 @@ impl DocumentCommand {
             Self::AutoFillPlaceholdersWithAsset { .. } => "cmd.autofill_assets",
             Self::AddImageLayerFromAsset { .. } => "cmd.add_from_asset",
             Self::RemoveUnusedAsset { .. } => "cmd.remove_asset",
+            Self::UpdateAssetDefaults { .. } => "cmd.update_asset_defaults",
             Self::AddGuide { .. } => "cmd.add_guide",
             Self::MoveGuide { .. } => "cmd.move_guide",
             Self::RemoveGuide { .. } => "cmd.remove_guide",
+            Self::AddPolaroidLayers { .. } => "cmd.add_polaroid",
+            Self::SetLayersPolaroid { frame: Some(_), .. } => "cmd.set_polaroid",
+            Self::SetLayersPolaroid { frame: None, .. } => "cmd.remove_polaroid",
             Self::ClearAllGuides => "cmd.clear_guides",
         }
     }
@@ -453,6 +479,8 @@ impl CommandManager {
                             origin: item.origin,
                             original_width_px: item.original_width_px,
                             original_height_px: item.original_height_px,
+                            default_crop: CropRect::full(),
+                            default_color: ColorAdjustments::neutral(),
                             preview: Some(item.preview),
                         },
                     );
@@ -473,6 +501,7 @@ impl CommandManager {
                         rotation_quarter: 0,
                         flip_h: false,
                         flip_v: false,
+                        polaroid: None,
                     });
                     added_ids.push(layer_id);
                 }
@@ -1021,6 +1050,7 @@ impl CommandManager {
                     rotation_quarter: 0,
                     flip_h: false,
                     flip_v: false,
+                    polaroid: None,
                 });
                 Ok(CommandOutcome::single(label, layer_id))
             }
@@ -1340,6 +1370,7 @@ impl CommandManager {
                         rotation_quarter: 0,
                         flip_h: false,
                         flip_v: false,
+                        polaroid: None,
                     });
                     added_ids.push(layer_id);
                 }
@@ -1361,21 +1392,19 @@ impl CommandManager {
                 }
                 self.record_before_mutation(document.clone(), label);
 
-                let slot_w = document.layers[idx].width_mm;
-                let slot_h = document.layers[idx].height_mm;
+                let (_, _, eff_w, eff_h) = document.layers[idx].effective_photo_rect_mm();
                 let slot_rot = document.layers[idx].rotation_quarter % 4;
                 let slot_flip_h = document.layers[idx].flip_h;
                 let slot_flip_v = document.layers[idx].flip_v;
                 let preset_tag = document.layers[idx].placeholder_label().map(str::to_owned);
 
                 // Jika Placeholder sudah diputar 90°/270°, foto yang masuk otomatis ikut berputar
-                // menyesuaikan orientasi Placeholder agar tidak terpotong. Karena pipeline render
-                // melakukan Crop dulu baru kemudian Rotasi, target rasio crop memakai ukuran slot
-                // sebelum diputar.
+                // menyesuaikan orientasi Placeholder agar tidak terpotong. Target rasio crop memakai
+                // jendela foto efektif (jendela dalam jika Polaroid) sebelum diputar.
                 let (crop_target_w, crop_target_h) = if slot_rot % 2 == 1 {
-                    (slot_h, slot_w)
+                    (eff_h, eff_w)
                 } else {
-                    (slot_w, slot_h)
+                    (eff_w, eff_h)
                 };
 
                 let asset_id = document.alloc_asset_id();
@@ -1392,6 +1421,8 @@ impl CommandManager {
                         origin: item.origin,
                         original_width_px: item.original_width_px,
                         original_height_px: item.original_height_px,
+                        default_crop: CropRect::full(),
+                        default_color: ColorAdjustments::neutral(),
                         preview: Some(item.preview),
                     },
                 );
@@ -1468,6 +1499,8 @@ impl CommandManager {
                             origin: item.origin,
                             original_width_px: item.original_width_px,
                             original_height_px: item.original_height_px,
+                            default_crop: CropRect::full(),
+                            default_color: ColorAdjustments::neutral(),
                             preview: Some(item.preview),
                         },
                     );
@@ -1494,6 +1527,8 @@ impl CommandManager {
                 };
                 let orig_w = asset.original_width_px;
                 let orig_h = asset.original_height_px;
+                let default_crop = asset.default_crop;
+                let default_color = asset.default_color;
                 let asset_name = asset.display_name();
 
                 self.record_before_mutation(document.clone(), label);
@@ -1505,6 +1540,8 @@ impl CommandManager {
                     orig_w,
                     orig_h,
                     asset_rotation_quarter,
+                    default_crop,
+                    default_color,
                 );
 
                 Ok(CommandOutcome::single(label, target_layer_id))
@@ -1522,6 +1559,8 @@ impl CommandManager {
                 };
                 let orig_w = asset.original_width_px;
                 let orig_h = asset.original_height_px;
+                let default_crop = asset.default_crop;
+                let default_color = asset.default_color;
                 let asset_name = asset.display_name();
 
                 // Urutkan Placeholder kosong dari atas ke bawah, lalu kiri ke kanan agar pengisian terasa alami.
@@ -1557,6 +1596,8 @@ impl CommandManager {
                         orig_w,
                         orig_h,
                         asset_rotation_quarter,
+                        default_crop,
+                        default_color,
                     );
                     filled_ids.push(document.layers[idx].id);
                 }
@@ -1576,15 +1617,20 @@ impl CommandManager {
                 };
                 let orig_w = asset.original_width_px;
                 let orig_h = asset.original_height_px;
+                let default_crop = asset.default_crop.clamped();
+                let default_color = asset.default_color.clamped();
                 let asset_name = asset.display_name();
 
                 self.record_before_mutation(document.clone(), label);
 
+                let cropped_w_px = ((f64::from(orig_w) * default_crop.width).round() as u32).max(1);
+                let cropped_h_px =
+                    ((f64::from(orig_h) * default_crop.height).round() as u32).max(1);
                 let rot = asset_rotation_quarter % 4;
                 let (eff_w_px, eff_h_px) = if rot % 2 == 1 {
-                    (orig_h, orig_w)
+                    (cropped_h_px, cropped_w_px)
                 } else {
-                    (orig_w, orig_h)
+                    (cropped_w_px, cropped_h_px)
                 };
                 let doc_w = document.width_mm();
                 let doc_h = document.height_mm();
@@ -1612,11 +1658,12 @@ impl CommandManager {
                     y_mm,
                     width_mm,
                     height_mm,
-                    crop: CropRect::full(),
-                    color: ColorAdjustments::neutral(),
+                    crop: default_crop,
+                    color: default_color,
                     rotation_quarter: rot,
                     flip_h: false,
                     flip_v: false,
+                    polaroid: None,
                 });
 
                 Ok(CommandOutcome::single(label, layer_id))
@@ -1634,6 +1681,46 @@ impl CommandManager {
                 }
                 self.record_before_mutation(document.clone(), label);
                 document.assets.remove(&asset_id);
+                Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::UpdateAssetDefaults {
+                asset_id,
+                crop,
+                color,
+                apply_to_canvas,
+            } => {
+                let Some(asset) = document.assets.get(&asset_id) else {
+                    return Err(DocumentError::LayerNotFound);
+                };
+                let orig_w = asset.original_width_px;
+                let orig_h = asset.original_height_px;
+                let clean_crop = crop.clamped();
+                let clean_color = color.clamped();
+
+                self.record_before_mutation(document.clone(), label);
+
+                if let Some(asset_mut) = document.assets.get_mut(&asset_id) {
+                    asset_mut.default_crop = clean_crop;
+                    asset_mut.default_color = clean_color;
+                }
+
+                if apply_to_canvas {
+                    for layer in &mut document.layers {
+                        if layer.locked || layer.image_asset_id() != Some(asset_id) {
+                            continue;
+                        }
+                        let (_, _, eff_w, eff_h) = layer.effective_photo_rect_mm();
+                        let (target_w, target_h) = if layer.rotation_quarter % 2 == 1 {
+                            (eff_h, eff_w)
+                        } else {
+                            (eff_w, eff_h)
+                        };
+                        layer.crop =
+                            compose_slot_crop(orig_w, orig_h, target_w, target_h, clean_crop);
+                        layer.color = clean_color;
+                    }
+                }
+
                 Ok(CommandOutcome::none(label))
             }
             DocumentCommand::AddGuide {
@@ -1678,6 +1765,117 @@ impl CommandManager {
                 self.record_before_mutation(document.clone(), label);
                 document.guides.retain(|g| g.id != guide_id);
                 Ok(CommandOutcome::none(label))
+            }
+            DocumentCommand::AddPolaroidLayers {
+                preset_label,
+                width_mm,
+                height_mm,
+                positions_mm,
+                frame,
+            } => {
+                if positions_mm.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                if !width_mm.is_finite()
+                    || !height_mm.is_finite()
+                    || width_mm < MIN_LAYER_MM
+                    || height_mm < MIN_LAYER_MM
+                {
+                    return Err(DocumentError::InvalidLayerTransform);
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                let clean_frame = frame.sanitized();
+                let clean_label = if preset_label.trim().is_empty() {
+                    clean_frame.preset.short_label()
+                } else {
+                    preset_label.trim().to_owned()
+                };
+                let existing_count = document
+                    .layers
+                    .iter()
+                    .filter(|l| l.polaroid.is_some())
+                    .count();
+                let mut added_ids = Vec::with_capacity(positions_mm.len());
+
+                for (idx, &(x_mm, y_mm)) in positions_mm.iter().enumerate() {
+                    let layer_id = document.alloc_layer_id();
+                    let name = if positions_mm.len() == 1 && existing_count == 0 {
+                        clean_label.clone()
+                    } else {
+                        format!("{clean_label} #{}", existing_count + idx + 1)
+                    };
+                    document.layers.push(Layer {
+                        id: layer_id,
+                        name,
+                        kind: LayerKind::Placeholder {
+                            preset_label: clean_label.clone(),
+                        },
+                        visible: true,
+                        locked: false,
+                        keep_aspect_ratio: true,
+                        x_mm,
+                        y_mm,
+                        width_mm,
+                        height_mm,
+                        crop: CropRect::full(),
+                        color: ColorAdjustments::neutral(),
+                        rotation_quarter: 0,
+                        flip_h: false,
+                        flip_v: false,
+                        polaroid: Some(clean_frame.clone()),
+                    });
+                    added_ids.push(layer_id);
+                }
+
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: added_ids,
+                })
+            }
+            DocumentCommand::SetLayersPolaroid { layer_ids, frame } => {
+                let target_ids: Vec<LayerId> = layer_ids
+                    .into_iter()
+                    .filter(|id| {
+                        document
+                            .layer_by_id(*id)
+                            .is_some_and(|l| !l.locked && !l.is_text())
+                    })
+                    .collect();
+                if target_ids.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                self.record_before_mutation(document.clone(), label);
+
+                let clean_frame = frame.map(PolaroidFrame::sanitized);
+                for id in &target_ids {
+                    if let Some(idx) = document.layer_index(*id) {
+                        let asset_dims = document.layers[idx]
+                            .image_asset_id()
+                            .and_then(|aid| document.assets.get(&aid))
+                            .map(|a| (a.original_width_px, a.original_height_px, a.default_crop));
+
+                        let layer = &mut document.layers[idx];
+                        layer.polaroid = clean_frame.clone();
+
+                        // Sesuaikan cover-crop terhadap jendela foto efektif baru agar foto tidak gepeng
+                        if let Some((orig_w, orig_h, default_crop)) = asset_dims {
+                            let (_, _, eff_w, eff_h) = layer.effective_photo_rect_mm();
+                            let (target_w, target_h) = if layer.rotation_quarter % 2 == 1 {
+                                (eff_h, eff_w)
+                            } else {
+                                (eff_w, eff_h)
+                            };
+                            layer.crop =
+                                compose_slot_crop(orig_w, orig_h, target_w, target_h, default_crop);
+                        }
+                    }
+                }
+
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: target_ids,
+                })
             }
             DocumentCommand::ClearAllGuides => {
                 if document.guides.is_empty() {
@@ -1751,8 +1949,35 @@ fn strip_copy_number_suffix(name: &str) -> &str {
     }
 }
 
+/// Menyusun potongan final untuk sebuah bingkai/slot: jika aset sudah di-crop secara manual,
+/// cover-crop disesuaikan di dalam area potongan aset tersebut agar bingkai tidak gepeng.
+fn compose_slot_crop(
+    orig_w: u32,
+    orig_h: u32,
+    crop_target_w: f64,
+    crop_target_h: f64,
+    default_crop: CropRect,
+) -> CropRect {
+    let base = default_crop.clamped();
+    if base.is_full() {
+        return compute_cover_crop_rect(orig_w, orig_h, crop_target_w, crop_target_h);
+    }
+    let cropped_w_px = ((f64::from(orig_w) * base.width).round() as u32).max(1);
+    let cropped_h_px = ((f64::from(orig_h) * base.height).round() as u32).max(1);
+    let inner = compute_cover_crop_rect(cropped_w_px, cropped_h_px, crop_target_w, crop_target_h);
+    CropRect {
+        x: base.x + inner.x * base.width,
+        y: base.y + inner.y * base.height,
+        width: base.width * inner.width,
+        height: base.height * inner.height,
+    }
+    .clamped()
+}
+
 /// Menerapkan satu aset foto ke bingkai Placeholder (atau mengganti foto pada slot terisi),
-/// otomatis menyesuaikan rotasi Placeholder + rotasi kartu aset serta crop Cover proporsional.
+/// otomatis menyesuaikan rotasi Placeholder + rotasi kartu aset serta crop Cover proporsional
+/// (dan mewarisi potongan + warna bawaan aset bila sudah disetel di Panel Foto).
+#[allow(clippy::too_many_arguments)]
 fn apply_asset_to_slot_layer(
     layer: &mut Layer,
     asset_id: ImageAssetId,
@@ -1760,23 +1985,24 @@ fn apply_asset_to_slot_layer(
     orig_w: u32,
     orig_h: u32,
     asset_rotation_quarter: u8,
+    default_crop: CropRect,
+    default_color: ColorAdjustments,
 ) {
-    let slot_w = layer.width_mm;
-    let slot_h = layer.height_mm;
+    let (_, _, eff_w, eff_h) = layer.effective_photo_rect_mm();
     let slot_rot = layer.rotation_quarter % 4;
     let total_rot = (slot_rot + (asset_rotation_quarter % 4)) % 4;
     let preset_tag = layer.placeholder_label().map(str::to_owned);
 
     let (crop_target_w, crop_target_h) = if total_rot % 2 == 1 {
-        (slot_h, slot_w)
+        (eff_h, eff_w)
     } else {
-        (slot_w, slot_h)
+        (eff_w, eff_h)
     };
-    let cover_crop = compute_cover_crop_rect(orig_w, orig_h, crop_target_w, crop_target_h);
+    let final_crop = compose_slot_crop(orig_w, orig_h, crop_target_w, crop_target_h, default_crop);
 
     layer.kind = LayerKind::Image { asset_id };
-    layer.crop = cover_crop;
-    layer.color = ColorAdjustments::neutral();
+    layer.crop = final_crop;
+    layer.color = default_color.clamped();
     layer.rotation_quarter = total_rot;
     layer.keep_aspect_ratio = true;
     layer.name = match preset_tag {
@@ -2076,6 +2302,7 @@ mod tests {
             brightness: 20.0,
             contrast: 15.0,
             saturation: -10.0,
+            ..Default::default()
         };
         manager
             .execute(
@@ -2685,5 +2912,278 @@ mod tests {
             .execute(&mut doc, DocumentCommand::RemoveUnusedAsset { asset_id })
             .expect("hapus aset tidak terpakai harus sukses");
         assert!(doc.assets.is_empty());
+    }
+
+    #[test]
+    fn update_asset_defaults_override_kanvas_dan_mendukung_undo_redo() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        // 1. Daftarkan aset 1000x1000 dan isi 2 slot placeholder 3x4 cm di kanvas
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RegisterImageAssets {
+                    items: vec![dummy_loaded_image("pas_foto.jpg", 1000, 1000)],
+                },
+            )
+            .expect("register aset harus sukses");
+        let asset_id = *doc.assets.keys().next().expect("harus ada aset");
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "3×4 cm".to_owned(),
+                    width_mm: 30.0,
+                    height_mm: 40.0,
+                    positions_mm: vec![(10.0, 10.0), (50.0, 10.0)],
+                },
+            )
+            .expect("tambah 2 placeholder harus sukses");
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AutoFillPlaceholdersWithAsset {
+                    asset_id,
+                    asset_rotation_quarter: 0,
+                    count: 2,
+                },
+            )
+            .expect("autofill harus sukses");
+
+        let pos_awal_0 = (
+            doc.layers[0].x_mm,
+            doc.layers[0].y_mm,
+            doc.layers[0].width_mm,
+            doc.layers[0].height_mm,
+        );
+        let crop_awal_0 = doc.layers[0].crop;
+
+        // 2. Edit default crop & warna aset dengan apply_to_canvas = true
+        let crop_baru = CropRect {
+            x: 0.2,
+            y: 0.1,
+            width: 0.6,
+            height: 0.8,
+        };
+        let warna_baru = ColorAdjustments {
+            brightness: 15.0,
+            contrast: 10.0,
+            saturation: -5.0,
+            ..Default::default()
+        };
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::UpdateAssetDefaults {
+                    asset_id,
+                    crop: crop_baru,
+                    color: warna_baru,
+                    apply_to_canvas: true,
+                },
+            )
+            .expect("update asset defaults override harus sukses");
+
+        // Aset tersimpan default baru
+        let asset = doc.assets.get(&asset_id).expect("aset ada");
+        assert_eq!(asset.default_crop, crop_baru);
+        assert_eq!(asset.default_color, warna_baru);
+
+        // Kedua layer di kanvas ikut terbarui warna & crop-nya, sambil menjaga posisi & ukuran slot!
+        for layer in &doc.layers {
+            assert_eq!(layer.color, warna_baru);
+            assert!((layer.crop.x - 0.2).abs() < 1e-4);
+            assert!((layer.crop.y - 0.1).abs() < 1e-4);
+            assert!((layer.crop.width - 0.6).abs() < 1e-4);
+            assert!((layer.crop.height - 0.8).abs() < 1e-4);
+        }
+        assert_eq!(
+            (
+                doc.layers[0].x_mm,
+                doc.layers[0].y_mm,
+                doc.layers[0].width_mm,
+                doc.layers[0].height_mm
+            ),
+            pos_awal_0
+        );
+
+        // 3. 1 langkah Undo mengembalikan aset DAN seluruh layer di kanvas ke keadaan semula
+        assert_eq!(manager.undo(&mut doc), Some("cmd.update_asset_defaults"));
+        assert!(
+            doc.assets
+                .get(&asset_id)
+                .expect("aset ada")
+                .default_crop
+                .is_full()
+        );
+        assert!(
+            doc.assets
+                .get(&asset_id)
+                .expect("aset ada")
+                .default_color
+                .is_neutral()
+        );
+        assert_eq!(doc.layers[0].crop, crop_awal_0);
+        assert!(doc.layers[0].color.is_neutral());
+
+        // 4. Redo menerapkan kembali
+        assert_eq!(manager.redo(&mut doc), Some("cmd.update_asset_defaults"));
+        assert_eq!(
+            doc.assets.get(&asset_id).expect("aset ada").default_crop,
+            crop_baru
+        );
+        assert_eq!(doc.layers[1].color, warna_baru);
+    }
+
+    #[test]
+    fn update_asset_defaults_panel_saja_diwarisi_oleh_autofill_berikutnya() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RegisterImageAssets {
+                    items: vec![dummy_loaded_image("studio.jpg", 1000, 1000)],
+                },
+            )
+            .expect("register aset harus sukses");
+        let asset_id = *doc.assets.keys().next().expect("harus ada aset");
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "3×4 cm".to_owned(),
+                    width_mm: 30.0,
+                    height_mm: 40.0,
+                    positions_mm: vec![(10.0, 10.0), (50.0, 10.0)],
+                },
+            )
+            .expect("tambah 2 placeholder harus sukses");
+
+        // Isi slot pertama sebelum aset diedit
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AutoFillPlaceholdersWithAsset {
+                    asset_id,
+                    asset_rotation_quarter: 0,
+                    count: 1,
+                },
+            )
+            .expect("autofill 1 harus sukses");
+
+        // Edit default aset dengan apply_to_canvas = false (simpan di panel saja)
+        let crop_baru = CropRect {
+            x: 0.25,
+            y: 0.0,
+            width: 0.5,
+            height: 0.666_666_7,
+        };
+        let warna_baru = ColorAdjustments {
+            brightness: 20.0,
+            contrast: 0.0,
+            saturation: 15.0,
+            ..Default::default()
+        };
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::UpdateAssetDefaults {
+                    asset_id,
+                    crop: crop_baru,
+                    color: warna_baru,
+                    apply_to_canvas: false,
+                },
+            )
+            .expect("update asset defaults panel saja harus sukses");
+
+        // Slot pertama di kanvas tidak ikut berubah
+        assert!(doc.layers[0].color.is_neutral());
+
+        // Slot kedua yang baru diisi setelah ini otomatis mewarisi default crop & warna aset!
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AutoFillPlaceholdersWithAsset {
+                    asset_id,
+                    asset_rotation_quarter: 0,
+                    count: 1,
+                },
+            )
+            .expect("autofill 2 harus sukses");
+        assert_eq!(doc.layers[1].color, warna_baru);
+        assert!((doc.layers[1].crop.x - 0.25).abs() < 1e-4);
+        assert!((doc.layers[1].crop.width - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn polaroid_slot_autofill_crop_ke_jendela_dalam_dan_mendukung_undo() {
+        use crate::core::polaroid::{PolaroidFrame, PolaroidPreset};
+
+        let mut doc = Document::default();
+        let mut manager = CommandManager::default();
+
+        // Buat slot Polaroid Instax Square (72 × 86 mm, jendela foto dalam 62 × 62 mm = 1:1)
+        let frame = PolaroidFrame::from_preset(PolaroidPreset::InstaxSquare);
+        let add_out = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPolaroidLayers {
+                    preset_label: "Instax Square".to_owned(),
+                    width_mm: 72.0,
+                    height_mm: 86.0,
+                    positions_mm: vec![(10.0, 10.0)],
+                    frame: frame.clone(),
+                },
+            )
+            .expect("tambah slot polaroid harus sukses");
+        let slot_id = add_out.focus_layers[0];
+        assert!(doc.layers[0].polaroid.is_some());
+
+        // Daftarkan foto lanskap 1600×800 (2:1) lalu Auto-Fill ke slot Polaroid Square (jendela 1:1)
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::RegisterImageAssets {
+                    items: vec![dummy_loaded_image("liburan.jpg", 1600, 800)],
+                },
+            )
+            .expect("register aset harus sukses");
+        let asset_id = *doc.assets.keys().next().expect("harus ada aset");
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AutoFillPlaceholdersWithAsset {
+                    asset_id,
+                    asset_rotation_quarter: 0,
+                    count: 1,
+                },
+            )
+            .expect("autofill polaroid harus sukses");
+
+        // Foto harus ter-crop proporsional menjadi 1:1 (width = 0.5 dari 1600 = 800 px, height = 1.0 = 800 px)
+        // dan bingkai Polaroid tetap menempel!
+        assert!(doc.layers[0].polaroid.is_some());
+        assert!((doc.layers[0].crop.width - 0.5).abs() < 1e-4);
+        assert!((doc.layers[0].crop.height - 1.0).abs() < 1e-4);
+
+        // Lepas bingkai Polaroid -> Undo mengembalikan bingkai Polaroid
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::SetLayersPolaroid {
+                    layer_ids: vec![slot_id],
+                    frame: None,
+                },
+            )
+            .expect("lepas polaroid harus sukses");
+        assert!(doc.layers[0].polaroid.is_none());
+
+        assert_eq!(manager.undo(&mut doc), Some("cmd.remove_polaroid"));
+        assert_eq!(doc.layers[0].polaroid, Some(frame));
     }
 }

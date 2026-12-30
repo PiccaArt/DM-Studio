@@ -71,19 +71,6 @@ impl Tool {
         }
     }
 
-    /// Warna aksen semantik lembut untuk ikon alat (otomatis adaptif Gelap/Terang).
-    #[must_use]
-    pub fn accent_color(self) -> Color32 {
-        match self {
-            Self::Move => theme::icon_sky(),
-            Self::Hand => theme::icon_amber(),
-            Self::Crop => theme::icon_cyan(),
-            Self::Brightness => theme::icon_amber(),
-            Self::Text => theme::icon_violet(),
-            Self::Zoom => theme::icon_sky(),
-        }
-    }
-
     /// Pintasan keyboard alat ini.
     #[must_use]
     pub const fn shortcut(self) -> ShortcutAction {
@@ -129,7 +116,6 @@ pub enum ToolbarEvent {
     FlipVertical,
     CenterOnPaper,
     Align(LayerAlignment),
-    ImportPhotos,
     PasteFromClipboard,
     OpenPlaceholderDialog,
     ToggleCutMarks,
@@ -165,24 +151,24 @@ pub fn show_toolbar_contents(
     let mut event = ToolbarEvent::None;
 
     let avail_w = ui.available_width();
-    let cols: usize = if avail_w >= 180.0 {
-        ((avail_w / 40.0).floor() as usize).clamp(3, 6)
-    } else if two_columns || avail_w >= 78.0 {
+    let cols: usize = if avail_w >= 160.0 {
+        ((avail_w / 34.0).floor() as usize).clamp(3, 6)
+    } else if two_columns || avail_w >= 64.0 {
         2
     } else {
         1
     };
 
-    let btn_size = Vec2::splat(if cols == 1 { 36.0 } else { 34.0 });
-    let primary_icon_size = if cols == 1 { 21.0 } else { 20.0 };
-    let action_icon_size = if cols == 1 { 19.5 } else { 19.0 };
+    let btn_size = Vec2::splat(if cols == 1 { 30.0 } else { 28.0 });
+    let primary_icon_size = if cols == 1 { 18.0 } else { 17.5 };
+    let action_icon_size = if cols == 1 { 17.0 } else { 16.5 };
 
     egui::ScrollArea::vertical()
         .id_salt("toolbox_vertical_scroll")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
             // =================================================================
             // GRUP 1: ALAT UTAMA (6)
@@ -197,8 +183,10 @@ pub fn show_toolbar_contents(
                 let available = tool.is_available();
                 let icon_col = if !available {
                     theme::icon_disabled()
+                } else if is_selected {
+                    theme::accent_amber()
                 } else {
-                    tool.accent_color()
+                    theme::text_primary()
                 };
                 let tooltip_text = tool.tooltip();
 
@@ -216,18 +204,19 @@ pub fn show_toolbar_contents(
                 }
             });
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
             // =================================================================
             // GRUP 2: TRANSFORMASI CEPAT (6)
             // =================================================================
             let can_tx = ctx_state.has_document && ctx_state.has_selection;
+            let neutral = theme::text_primary();
             let transform_btns = [
                 ActionIconBtn {
                     icon: icons::ARROWS_OUT,
-                    tint: theme::icon_sky(),
+                    tint: neutral,
                     tooltip: format!(
                         "{} ({})",
                         tr("tool.free_transform"),
@@ -239,7 +228,7 @@ pub fn show_toolbar_contents(
                 },
                 ActionIconBtn {
                     icon: icons::CROSSHAIR,
-                    tint: theme::icon_sky(),
+                    tint: neutral,
                     tooltip: tr("tool.center"),
                     enabled: can_tx,
                     highlighted: false,
@@ -247,7 +236,7 @@ pub fn show_toolbar_contents(
                 },
                 ActionIconBtn {
                     icon: icons::ARROW_COUNTER_CLOCKWISE,
-                    tint: theme::icon_amber(),
+                    tint: neutral,
                     tooltip: format!(
                         "{} ({})",
                         tr("tool.rotate_ccw"),
@@ -259,7 +248,7 @@ pub fn show_toolbar_contents(
                 },
                 ActionIconBtn {
                     icon: icons::ARROW_CLOCKWISE,
-                    tint: theme::icon_amber(),
+                    tint: neutral,
                     tooltip: format!(
                         "{} ({})",
                         tr("tool.rotate_cw"),
@@ -271,7 +260,7 @@ pub fn show_toolbar_contents(
                 },
                 ActionIconBtn {
                     icon: icons::FLIP_HORIZONTAL,
-                    tint: theme::icon_cyan(),
+                    tint: neutral,
                     tooltip: format!(
                         "{} ({})",
                         tr("tool.flip_h"),
@@ -283,7 +272,7 @@ pub fn show_toolbar_contents(
                 },
                 ActionIconBtn {
                     icon: icons::FLIP_VERTICAL,
-                    tint: theme::icon_cyan(),
+                    tint: neutral,
                     tooltip: format!(
                         "{} ({})",
                         tr("tool.flip_v"),
@@ -303,9 +292,9 @@ pub fn show_toolbar_contents(
                 &mut event,
             );
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
             // =================================================================
             // GRUP 3: PERATAAN / ALIGNMENT CERDAS (6)
@@ -377,29 +366,17 @@ pub fn show_toolbar_contents(
                 &mut event,
             );
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
             // =================================================================
-            // GRUP 4: UTILITAS FOTO & GARIS POTONG (4)
+            // GRUP 4: UTILITAS FOTO & GARIS POTONG (3)
             // =================================================================
             let util_btns = [
                 ActionIconBtn {
-                    icon: icons::IMAGES,
-                    tint: theme::icon_emerald(),
-                    tooltip: format!(
-                        "{} ({})",
-                        tr("tool.import"),
-                        ShortcutAction::ImportPhotos.label()
-                    ),
-                    enabled: ctx_state.has_document,
-                    highlighted: false,
-                    ev: ToolbarEvent::ImportPhotos,
-                },
-                ActionIconBtn {
                     icon: icons::CLIPBOARD,
-                    tint: theme::icon_sky(),
+                    tint: neutral,
                     tooltip: format!("{} ({})", tr("tool.paste"), ShortcutAction::Paste.label()),
                     enabled: ctx_state.has_document,
                     highlighted: false,
@@ -407,7 +384,7 @@ pub fn show_toolbar_contents(
                 },
                 ActionIconBtn {
                     icon: icons::IMAGE_SQUARE,
-                    tint: theme::icon_cyan(),
+                    tint: neutral,
                     tooltip: format!(
                         "{} ({})",
                         tr("tool.placeholder"),
@@ -419,7 +396,7 @@ pub fn show_toolbar_contents(
                 },
                 ActionIconBtn {
                     icon: icons::SCISSORS,
-                    tint: theme::icon_amber(),
+                    tint: neutral,
                     tooltip: format!(
                         "{} ({})",
                         tr("tool.cut_marks"),
@@ -450,6 +427,8 @@ fn render_action_group(
         let item = &items[idx];
         let col = if !item.enabled {
             theme::icon_disabled()
+        } else if item.highlighted {
+            theme::accent_amber()
         } else {
             item.tint
         };
@@ -497,7 +476,7 @@ fn draw_recessed_tool_button(
     }
 
     let is_light = theme::is_light_theme();
-    let radius = CornerRadius::same(4);
+    let radius = CornerRadius::same(theme::CONTROL_RADIUS);
     let painter = ui.painter();
 
     if sunken {
@@ -595,7 +574,7 @@ fn render_button_grid(
     let cols = cols.max(1);
     if cols == 1 {
         ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
             for i in 0..count {
                 draw_item(ui, i);
             }
@@ -603,7 +582,7 @@ fn render_button_grid(
         return;
     }
 
-    let gap = 4.0_f32;
+    let gap = 3.0_f32;
     let row_w = cols as f32 * btn_w + (cols.saturating_sub(1)) as f32 * gap;
     let side_pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
 
@@ -625,6 +604,6 @@ fn render_button_grid(
                 idx += 1;
             }
         });
-        ui.add_space(3.0);
+        ui.add_space(2.0);
     }
 }

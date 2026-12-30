@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icons;
 
-use crate::core::color::ColorAdjustments;
+use crate::core::color::{ColorAdjustments, ColorCacheKey};
 use crate::core::crop::{
     CropPreset, CropRect, MIN_CROP_NORM, compute_cropped_layer_rect_mm, fit_crop_rect_to_aspect,
     full_image_rect_mm,
@@ -22,18 +22,23 @@ use crate::core::document::{
 };
 use crate::core::i18n::tr;
 use crate::core::image_asset::ImageAssetId;
-use crate::core::text::{DEFAULT_SAMPLE_TEXT, TextAlign, TextLayerData, estimate_text_box_mm};
+use crate::core::polaroid::{POLAROID_OUTER_BORDER_MM, POLAROID_OUTER_BORDER_RGBA, PolaroidFrame};
+use crate::core::system_fonts::system_font_catalog;
+use crate::core::text::{
+    DEFAULT_SAMPLE_TEXT, MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, TextAlign, TextLayerData,
+};
 use crate::core::units::{
     DisplayUnit, current_display_unit, mm_to_px_f64, pt_to_mm, px_to_mm, set_display_unit,
 };
 use crate::ui::fonts::text_font_id;
 use crate::ui::shortcuts::ShortcutAction;
 use crate::ui::theme;
+use crate::ui::tool_options_bar::show_font_family_picker;
 use crate::ui::toolbar::Tool;
 
 /// Kunci cache tekstur GPU: `(ImageAssetId, ColorAdjustments::cache_key())`.
 /// Layer yang berbagi aset dan pengaturan warna yang sama akan berbagi satu tekstur GPU.
-pub type TextureCacheKey = (ImageAssetId, (i32, i32, i32));
+pub type TextureCacheKey = (ImageAssetId, ColorCacheKey);
 
 /// Kerapatan referensi layar (96 DPI) untuk skala zoom 100% (1:1 ukuran fisik).
 const SCREEN_REFERENCE_DPI: u32 = 96;
@@ -152,18 +157,17 @@ pub struct CropSessionState {
     /// Jika `true`, input L dan T di context bar saling menyesuaikan rasio.
     /// Jika `false` (unlink), L dan T berdiri sendiri dan bebas diketik.
     pub link_size_ratio: bool,
+    /// Jika layer memakai bingkai Polaroid, simpan persegi kartu luar `(x, y, w, h)` agar
+    /// ukuran kartu Polaroid tidak berubah saat foto di dalam jendelanya di-crop.
+    pub polaroid_card_rect_mm: Option<(f64, f64, f64, f64)>,
 }
 
 impl CropSessionState {
     #[must_use]
     pub fn from_layer(layer: &Layer, orig_w_px: u32, orig_h_px: u32) -> Self {
-        let full_rect_mm = full_image_rect_mm(
-            layer.x_mm,
-            layer.y_mm,
-            layer.width_mm,
-            layer.height_mm,
-            layer.crop,
-        );
+        let (px, py, pw, ph) = layer.effective_photo_rect_mm();
+        let full_rect_mm = full_image_rect_mm(px, py, pw, ph, layer.crop);
+        let is_polaroid = layer.polaroid.is_some();
         Self {
             layer_id: layer.id,
             full_rect_mm,
@@ -171,10 +175,15 @@ impl CropSessionState {
             orig_h_px: orig_h_px.max(1),
             crop: layer.crop.clamped(),
             preset: CropPreset::Free,
-            landscape: layer.width_mm > layer.height_mm,
-            apply_preset_size: true,
-            custom_size_mm: None,
-            link_size_ratio: false,
+            landscape: pw > ph,
+            apply_preset_size: !is_polaroid,
+            custom_size_mm: if is_polaroid { Some((pw, ph)) } else { None },
+            link_size_ratio: is_polaroid,
+            polaroid_card_rect_mm: if is_polaroid {
+                Some((layer.x_mm, layer.y_mm, layer.width_mm, layer.height_mm))
+            } else {
+                None
+            },
         }
     }
 
@@ -373,6 +382,8 @@ pub enum ContextMenuAction {
     FillPlaceholderFromFile(LayerId),
     ClearToPlaceholder(LayerId),
     OpenPlaceholderDialog,
+    OpenPolaroidAddDialog,
+    EditPolaroidSelected,
     CenterOnPaper(LayerId),
     MoveOrder { layer_id: LayerId, delta: isize },
     MoveOrderExtreme { layer_id: LayerId, to_top: bool },
@@ -1554,6 +1565,13 @@ impl CanvasView {
                         event = CanvasEvent::PlaceNewTextAt { x_mm: mx, y_mm: my };
                     }
                 }
+            } else if text_session.is_some()
+                && response.clicked_by(egui::PointerButton::Primary)
+                && let Some(pos) = response.interact_pointer_pos()
+                && canvas_rect.contains(pos)
+            {
+                // Klik langsung di area kertas luar kotak ketik -> terapkan teks (ala Photoshop / CorelDRAW)
+                event = CanvasEvent::ConfirmTextEdit;
             }
         }
 
@@ -1664,19 +1682,29 @@ impl CanvasView {
                     continue;
                 }
 
-                // Jika layer teks ini sedang diedit, gunakan teks live dari text_session
-                if editing_text_id == Some(layer.id)
-                    && let Some(ts) = text_session.as_ref()
-                {
-                    let (ew, eh) = estimate_text_box_mm(&ts.data);
-                    let live_rect =
-                        Self::mm_rect_to_screen(paper_rect, pt_per_mm, ts.x_mm, ts.y_mm, ew, eh);
-                    draw_text_layer(ui.ctx(), &paper_painter, live_rect, &ts.data, pt_per_mm);
+                // Jika layer teks ini sedang diedit inline langsung di kanvas, jangan gambar dobel
+                if editing_text_id == Some(layer.id) && text_session.is_some() {
                     continue;
                 }
 
                 let (lx, ly, lw, lh) = self.effective_layer_rect_mm(layer, free_transform.as_ref());
                 let layer_screen = Self::mm_rect_to_screen(paper_rect, pt_per_mm, lx, ly, lw, lh);
+
+                // Jika layer memiliki bingkai Polaroid: gambar kertas Polaroid terlebih dahulu,
+                // lalu arahkan foto / Placeholder ke jendela foto bagian dalam!
+                let (content_screen, content_w_mm, content_h_mm) =
+                    if let Some(frame) = &layer.polaroid {
+                        draw_polaroid_card_chrome(&paper_painter, layer_screen, frame, pt_per_mm);
+                        let (wx, wy, ww, wh) =
+                            frame.photo_window_mm(lx, ly, lw, lh, layer.rotation_quarter);
+                        (
+                            Self::mm_rect_to_screen(paper_rect, pt_per_mm, wx, wy, ww, wh),
+                            ww,
+                            wh,
+                        )
+                    } else {
+                        (layer_screen, lw, lh)
+                    };
 
                 match &layer.kind {
                     LayerKind::Image { asset_id } => {
@@ -1685,7 +1713,7 @@ impl CanvasView {
                             draw_transformed_image(
                                 &paper_painter,
                                 tex.id(),
-                                layer_screen,
+                                content_screen,
                                 layer.crop,
                                 layer.rotation_quarter,
                                 layer.flip_h,
@@ -1693,16 +1721,24 @@ impl CanvasView {
                             );
                         } else {
                             paper_painter.rect_filled(
-                                layer_screen,
+                                content_screen,
                                 0.0,
                                 Color32::from_rgb(225, 228, 235),
                             );
                             paper_painter.text(
-                                layer_screen.center(),
+                                content_screen.center(),
                                 Align2::CENTER_CENTER,
-                                "Memuat...",
+                                "...",
                                 FontId::proportional(11.0),
                                 Color32::from_rgb(100, 105, 115),
+                            );
+                        }
+                        if layer.polaroid.is_some() {
+                            paper_painter.rect_stroke(
+                                content_screen,
+                                0.0,
+                                Stroke::new(0.75, Color32::from_black_alpha(36)),
+                                egui::StrokeKind::Inside,
                             );
                         }
                         if hovered_replace_image_id == Some(layer.id) {
@@ -1732,26 +1768,28 @@ impl CanvasView {
                         let is_drop_target = hovered_placeholder_id == Some(layer.id);
                         draw_placeholder_slot(
                             &paper_painter,
-                            layer_screen,
+                            content_screen,
                             preset_label,
-                            lw,
-                            lh,
+                            content_w_mm,
+                            content_h_mm,
                             layer.rotation_quarter,
                             is_drop_target,
                         );
                     }
                 }
+
+                // Gambar caption di dagu bawah Polaroid jika diisi
+                if let Some(frame) = &layer.polaroid
+                    && !frame.caption.trim().is_empty()
+                {
+                    let (cx, cy, cw, ch) =
+                        frame.caption_rect_mm(lx, ly, lw, lh, layer.rotation_quarter);
+                    let cap_screen = Self::mm_rect_to_screen(paper_rect, pt_per_mm, cx, cy, cw, ch);
+                    draw_polaroid_caption(ui.ctx(), &paper_painter, cap_screen, frame, pt_per_mm);
+                }
             }
 
-            // Jika sedang membuat layer teks BARU, tampilkan preview live di atas semua layer
-            if let Some(ts) = text_session.as_ref()
-                && ts.editing_layer_id.is_none()
-            {
-                let (ew, eh) = estimate_text_box_mm(&ts.data);
-                let live_rect =
-                    Self::mm_rect_to_screen(paper_rect, pt_per_mm, ts.x_mm, ts.y_mm, ew, eh);
-                draw_text_layer(ui.ctx(), &paper_painter, live_rect, &ts.data, pt_per_mm);
-            }
+            // Teks baru yang sedang diketik dirender langsung lewat inline TextEdit di atas kertas.
 
             // Preview Garis Potong (Crop Marks) jika aktif
             if document.cut_marks.enabled {
@@ -1951,13 +1989,28 @@ impl CanvasView {
                 cs.crop.height * fh,
             );
 
-            // Gambar foto penuh asli (dengan warna layer jika ada)
-            if let Some(layer) = document.layer_by_id(cs.layer_id)
-                && let Some(asset_id) = layer.image_asset_id()
-                && let Some(tex) = lookup_layer_texture(textures, asset_id, layer.color)
-            {
-                let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                canvas_painter.image(tex.id(), full_img_screen, uv_full, Color32::WHITE);
+            // Gambar foto penuh asli (dengan warna layer & bingkai Polaroid bila ada)
+            if let Some(layer) = document.layer_by_id(cs.layer_id) {
+                if let Some(frame) = &layer.polaroid
+                    && let Some((cx, cy, cw, ch)) = cs.polaroid_card_rect_mm
+                {
+                    let card_screen =
+                        Self::mm_rect_to_screen(paper_rect, pt_per_mm, cx, cy, cw, ch);
+                    draw_polaroid_card_chrome(&canvas_painter, card_screen, frame, pt_per_mm);
+                }
+                if let Some(asset_id) = layer.image_asset_id()
+                    && let Some(tex) = lookup_layer_texture(textures, asset_id, layer.color)
+                {
+                    draw_transformed_image(
+                        &canvas_painter,
+                        tex.id(),
+                        full_img_screen,
+                        CropRect::full(),
+                        layer.rotation_quarter,
+                        layer.flip_h,
+                        layer.flip_v,
+                    );
+                }
             }
 
             // Gelapkan 4 pita di luar kotak crop
@@ -2058,116 +2111,119 @@ impl CanvasView {
                 let current_ratio = if out_h > 1e-6 { out_w / out_h } else { 1.0 };
 
                 egui::Area::new(egui::Id::unique("crop_floating_bar"))
-                .fixed_pos(next_bar_pos)
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .fill(theme::bg_card())
-                        .stroke(Stroke::new(1.0, theme::accent_amber_border()))
-                        .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-                        .inner_margin(egui::Margin::symmetric(8, 5))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
+                    .fixed_pos(next_bar_pos)
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style())
+                            .fill(theme::bg_card())
+                            .stroke(Stroke::new(1.0, theme::border_strong()))
+                            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
+                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
 
-                                // Grip titik-titik vektor presisi di sisi kiri
-                                let grip_resp = theme::draw_grip_dots(
-                                    ui,
-                                    false,
-                                    "Seret untuk memindahkan posisi bar ini",
-                                );
-                                if grip_resp.dragged() {
-                                    next_bar_pos += grip_resp.drag_delta();
-                                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                                }
+                                    // Grip titik-titik vektor presisi di sisi kiri
+                                    let grip_resp = theme::draw_grip_dots(
+                                        ui,
+                                        false,
+                                        &tr("text.float.drag_tip"),
+                                    );
+                                    if grip_resp.dragged() {
+                                        next_bar_pos += grip_resp.drag_delta();
+                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                    }
 
-                                ui.label(
-                                    egui::RichText::new(cs.active_label())
-                                        .small()
-                                        .strong()
-                                        .color(theme::accent_amber()),
-                                );
+                                    ui.label(
+                                        egui::RichText::new(cs.active_label())
+                                            .small()
+                                            .strong()
+                                            .color(theme::text_primary()),
+                                    );
 
-                                // Input Lebar (satuan global)
-                                ui.label(egui::RichText::new(tr("opt.w_short")).small().weak());
-                                let w_resp = ui.add(
-                                    egui::DragValue::new(&mut input_w)
-                                        .speed(unit.drag_speed())
-                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
-                                        .fixed_decimals(unit.decimals())
-                                        .suffix(unit.suffix()),
-                                );
+                                    // Input Lebar (satuan global)
+                                    ui.label(egui::RichText::new(tr("opt.w_short")).small().weak());
+                                    let w_resp = ui.add(
+                                        egui::DragValue::new(&mut input_w)
+                                            .speed(unit.drag_speed())
+                                            .range(
+                                                unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0),
+                                            )
+                                            .fixed_decimals(unit.decimals())
+                                            .suffix(unit.suffix()),
+                                    );
 
-                                // Tombol Link / Unlink rasio L & T
-                                let link_icon = if cs.link_size_ratio {
-                                    icons::LINK_SIMPLE
-                                } else {
-                                    icons::LINK_BREAK
-                                };
-                                let link_tip = if cs.link_size_ratio {
-                                    "Terkunci (Link): ubah L otomatis menyesuaikan T. Klik untuk melepas."
-                                } else {
-                                    "Bebas (Unlink): L dan T berdiri sendiri. Klik untuk mengunci rasio."
-                                };
-                                if ui
-                                    .selectable_label(cs.link_size_ratio, link_icon)
-                                    .on_hover_text(link_tip)
-                                    .clicked()
-                                {
-                                    cs.link_size_ratio = !cs.link_size_ratio;
-                                }
-
-                                // Input Tinggi (satuan global)
-                                ui.label(egui::RichText::new(tr("opt.h_short")).small().weak());
-                                let h_resp = ui.add(
-                                    egui::DragValue::new(&mut input_h)
-                                        .speed(unit.drag_speed())
-                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
-                                        .fixed_decimals(unit.decimals())
-                                        .suffix(unit.suffix()),
-                                );
-
-                                if w_resp.changed() {
-                                    let w_mm = unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
-                                    let final_h = if cs.link_size_ratio {
-                                        (w_mm / current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+                                    // Tombol Link / Unlink rasio L & T
+                                    let link_icon = if cs.link_size_ratio {
+                                        icons::LINK_SIMPLE
                                     } else {
-                                        unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0)
+                                        icons::LINK_BREAK
                                     };
-                                    cs.set_custom_size_mm(w_mm, final_h);
-                                } else if h_resp.changed() {
-                                    let h_mm = unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
-                                    let final_w = if cs.link_size_ratio {
-                                        (h_mm * current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+                                    let link_tip = if cs.link_size_ratio {
+                                        tr("crop.link_on")
                                     } else {
-                                        unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0)
+                                        tr("crop.link_off")
                                     };
-                                    cs.set_custom_size_mm(final_w, h_mm);
-                                }
+                                    if ui
+                                        .selectable_label(cs.link_size_ratio, link_icon)
+                                        .on_hover_text(link_tip)
+                                        .clicked()
+                                    {
+                                        cs.link_size_ratio = !cs.link_size_ratio;
+                                    }
 
-                                ui.separator();
-                                if ui
-                                    .add(theme::confirm_bar_button(format!(
-                                        "{} {} (Enter)",
-                                        icons::CHECK,
-                                        tr("common.apply")
-                                    )))
-                                    .clicked()
-                                {
-                                    event = CanvasEvent::ConfirmCrop;
-                                }
-                                if ui
-                                    .add(theme::cancel_bar_button(format!(
-                                        "{} (Esc)",
-                                        tr("common.cancel")
-                                    )))
-                                    .clicked()
-                                {
-                                    event = CanvasEvent::CancelCrop;
-                                }
+                                    // Input Tinggi (satuan global)
+                                    ui.label(egui::RichText::new(tr("opt.h_short")).small().weak());
+                                    let h_resp = ui.add(
+                                        egui::DragValue::new(&mut input_h)
+                                            .speed(unit.drag_speed())
+                                            .range(
+                                                unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0),
+                                            )
+                                            .fixed_decimals(unit.decimals())
+                                            .suffix(unit.suffix()),
+                                    );
+
+                                    if w_resp.changed() {
+                                        let w_mm = unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
+                                        let final_h = if cs.link_size_ratio {
+                                            (w_mm / current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+                                        } else {
+                                            unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0)
+                                        };
+                                        cs.set_custom_size_mm(w_mm, final_h);
+                                    } else if h_resp.changed() {
+                                        let h_mm = unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
+                                        let final_w = if cs.link_size_ratio {
+                                            (h_mm * current_ratio).clamp(MIN_LAYER_MM, 2000.0)
+                                        } else {
+                                            unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0)
+                                        };
+                                        cs.set_custom_size_mm(final_w, h_mm);
+                                    }
+
+                                    ui.separator();
+                                    if ui
+                                        .add(theme::confirm_bar_button(format!(
+                                            "{} {}",
+                                            icons::CHECK,
+                                            tr("common.apply")
+                                        )))
+                                        .on_hover_text(format!("{} (Enter)", tr("common.apply")))
+                                        .clicked()
+                                    {
+                                        event = CanvasEvent::ConfirmCrop;
+                                    }
+                                    if ui
+                                        .add(theme::cancel_bar_button(tr("common.cancel")))
+                                        .on_hover_text(format!("{} (Esc)", tr("common.cancel")))
+                                        .clicked()
+                                    {
+                                        event = CanvasEvent::CancelCrop;
+                                    }
+                                });
                             });
-                        });
-                });
+                    });
 
                 self.crop_bar_pos = Some(clamp_bar_pos(next_bar_pos, canvas_rect, 450.0, 40.0));
             }
@@ -2225,224 +2281,400 @@ impl CanvasView {
                 let mut input_h = unit.from_mm(ft.height_mm);
 
                 egui::Area::new(egui::Id::unique("free_transform_floating_bar"))
-                .fixed_pos(next_bar_pos)
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .fill(theme::bg_card())
-                        .stroke(Stroke::new(1.0, theme::accent_amber_border()))
-                        .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-                        .inner_margin(egui::Margin::symmetric(8, 5))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
+                    .fixed_pos(next_bar_pos)
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style())
+                            .fill(theme::bg_card())
+                            .stroke(Stroke::new(1.0, theme::border_strong()))
+                            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
+                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
 
-                                let grip_resp = theme::draw_grip_dots(
-                                    ui,
-                                    false,
-                                    "Seret untuk memindahkan posisi bar ini",
-                                );
-                                if grip_resp.dragged() {
-                                    next_bar_pos += grip_resp.drag_delta();
-                                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                                }
-
-                                ui.label(egui::RichText::new(tr("opt.w_short")).small().weak());
-                                let w_resp = ui.add(
-                                    egui::DragValue::new(&mut input_w)
-                                        .speed(unit.drag_speed())
-                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
-                                        .fixed_decimals(unit.decimals())
-                                        .suffix(unit.suffix()),
-                                );
-
-                                let link_icon = if ft.link_aspect {
-                                    icons::LINK_SIMPLE
-                                } else {
-                                    icons::LINK_BREAK
-                                };
-                                let link_tip = if ft.link_aspect {
-                                    "Terkunci (Link): ubah L otomatis menyesuaikan T. Klik untuk melepas."
-                                } else {
-                                    "Bebas (Unlink): L dan T berdiri sendiri. Klik untuk mengunci rasio."
-                                };
-                                if ui
-                                    .selectable_label(ft.link_aspect, link_icon)
-                                    .on_hover_text(link_tip)
-                                    .clicked()
-                                {
-                                    ft.link_aspect = !ft.link_aspect;
-                                }
-
-                                ui.label(egui::RichText::new(tr("opt.h_short")).small().weak());
-                                let h_resp = ui.add(
-                                    egui::DragValue::new(&mut input_h)
-                                        .speed(unit.drag_speed())
-                                        .range(unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0))
-                                        .fixed_decimals(unit.decimals())
-                                        .suffix(unit.suffix()),
-                                );
-
-                                if w_resp.changed() {
-                                    ft.width_mm = unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
-                                    if ft.link_aspect {
-                                        ft.height_mm =
-                                            (ft.width_mm / current_ratio).clamp(MIN_LAYER_MM, 2000.0);
+                                    let grip_resp = theme::draw_grip_dots(
+                                        ui,
+                                        false,
+                                        &tr("text.float.drag_tip"),
+                                    );
+                                    if grip_resp.dragged() {
+                                        next_bar_pos += grip_resp.drag_delta();
+                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                                     }
-                                } else if h_resp.changed() {
-                                    ft.height_mm = unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
-                                    if ft.link_aspect {
+
+                                    ui.label(egui::RichText::new(tr("opt.w_short")).small().weak());
+                                    let w_resp = ui.add(
+                                        egui::DragValue::new(&mut input_w)
+                                            .speed(unit.drag_speed())
+                                            .range(
+                                                unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0),
+                                            )
+                                            .fixed_decimals(unit.decimals())
+                                            .suffix(unit.suffix()),
+                                    );
+
+                                    let link_icon = if ft.link_aspect {
+                                        icons::LINK_SIMPLE
+                                    } else {
+                                        icons::LINK_BREAK
+                                    };
+                                    let link_tip = if ft.link_aspect {
+                                        tr("crop.link_on")
+                                    } else {
+                                        tr("crop.link_off")
+                                    };
+                                    if ui
+                                        .selectable_label(ft.link_aspect, link_icon)
+                                        .on_hover_text(link_tip)
+                                        .clicked()
+                                    {
+                                        ft.link_aspect = !ft.link_aspect;
+                                    }
+
+                                    ui.label(egui::RichText::new(tr("opt.h_short")).small().weak());
+                                    let h_resp = ui.add(
+                                        egui::DragValue::new(&mut input_h)
+                                            .speed(unit.drag_speed())
+                                            .range(
+                                                unit.from_mm(MIN_LAYER_MM)..=unit.from_mm(2000.0),
+                                            )
+                                            .fixed_decimals(unit.decimals())
+                                            .suffix(unit.suffix()),
+                                    );
+
+                                    if w_resp.changed() {
                                         ft.width_mm =
-                                            (ft.height_mm * current_ratio).clamp(MIN_LAYER_MM, 2000.0);
+                                            unit.to_mm(input_w).clamp(MIN_LAYER_MM, 2000.0);
+                                        if ft.link_aspect {
+                                            ft.height_mm = (ft.width_mm / current_ratio)
+                                                .clamp(MIN_LAYER_MM, 2000.0);
+                                        }
+                                    } else if h_resp.changed() {
+                                        ft.height_mm =
+                                            unit.to_mm(input_h).clamp(MIN_LAYER_MM, 2000.0);
+                                        if ft.link_aspect {
+                                            ft.width_mm = (ft.height_mm * current_ratio)
+                                                .clamp(MIN_LAYER_MM, 2000.0);
+                                        }
                                     }
-                                }
 
-                                ui.separator();
-                                if ui
-                                    .add(theme::confirm_bar_button(format!(
-                                        "{} {} (Enter)",
-                                        icons::CHECK,
-                                        tr("common.apply")
-                                    )))
-                                    .clicked()
-                                {
-                                    event = CanvasEvent::ConfirmFreeTransform;
-                                }
-                                if ui
-                                    .add(theme::cancel_bar_button(format!(
-                                        "{} (Esc)",
-                                        tr("common.cancel")
-                                    )))
-                                    .clicked()
-                                {
-                                    event = CanvasEvent::CancelFreeTransform;
-                                }
-                            });
-                        });
-                });
-
-                self.transform_bar_pos =
-                    Some(clamp_bar_pos(next_bar_pos, canvas_rect, 410.0, 40.0));
-            }
-        } else if let Some(ts) = text_session.as_mut() {
-            let (ew, eh) = estimate_text_box_mm(&ts.data);
-            let text_screen =
-                Self::mm_rect_to_screen(paper_rect, pt_per_mm, ts.x_mm, ts.y_mm, ew, eh);
-            draw_dashed_rect(
-                &canvas_painter,
-                text_screen.expand(3.0),
-                Stroke::new(1.5, Color32::from_rgb(56, 148, 255)),
-                5.0,
-                3.0,
-            );
-
-            // Jendela input teks melayang dengan grip titik-titik (bisa digeser!)
-            let editor_w = 320.0;
-            let editor_h = 128.0;
-            let init_pos = *self.text_editor_pos.get_or_insert_with(|| {
-                let x = text_screen.center().x - editor_w * 0.5;
-                let y = if canvas_rect.max.y - text_screen.max.y >= editor_h + 16.0 {
-                    text_screen.max.y + 12.0
-                } else {
-                    text_screen.min.y - editor_h - 12.0
-                };
-                clamp_bar_pos(Pos2::new(x, y), canvas_rect, editor_w, editor_h)
-            });
-            let mut next_pos = clamp_bar_pos(init_pos, canvas_rect, editor_w, editor_h);
-
-            egui::Area::new(egui::Id::unique("text_editor_floating_box"))
-                .fixed_pos(next_pos)
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .fill(theme::bg_card())
-                        .stroke(Stroke::new(1.0, theme::accent_amber_border()))
-                        .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-                        .inner_margin(8.0)
-                        .show(ui, |ui| {
-                            ui.set_width(editor_w - 16.0);
-                            ui.horizontal(|ui| {
-                                let grip = theme::draw_grip_dots(
-                                    ui,
-                                    false,
-                                    "Seret untuk memindahkan kotak ketik",
-                                );
-                                if grip.dragged() {
-                                    next_pos += grip.drag_delta();
-                                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                                }
-                                ui.label(
-                                    egui::RichText::new(tr("canvas.text_editor_title"))
-                                        .strong()
-                                        .small(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(tr("canvas.text_editor_hint"))
-                                                .small()
-                                                .weak(),
-                                        );
-                                    },
-                                );
-                            });
-
-                            ui.add_space(4.0);
-                            let edit_resp = ui.add(
-                                egui::TextEdit::multiline(&mut ts.data.content)
-                                    .desired_rows(3)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text("..."),
-                            );
-                            if ts.focus_requested {
-                                edit_resp.request_focus();
-                                ts.focus_requested = false;
-                            }
-
-                            // Tangkap Ctrl+Enter dan Esc bahkan saat kotak teks fokus
-                            let (ctrl_enter, esc_pressed) = ui.input_mut(|i| {
-                                (
-                                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter),
-                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-                                )
-                            });
-                            if ctrl_enter {
-                                event = CanvasEvent::ConfirmTextEdit;
-                            } else if esc_pressed {
-                                event = CanvasEvent::CancelTextEdit;
-                            }
-
-                            ui.add_space(6.0);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.separator();
                                     if ui
                                         .add(theme::confirm_bar_button(format!(
                                             "{} {}",
                                             icons::CHECK,
                                             tr("common.apply")
                                         )))
+                                        .on_hover_text(format!("{} (Enter)", tr("common.apply")))
+                                        .clicked()
+                                    {
+                                        event = CanvasEvent::ConfirmFreeTransform;
+                                    }
+                                    if ui
+                                        .add(theme::cancel_bar_button(tr("common.cancel")))
+                                        .on_hover_text(format!("{} (Esc)", tr("common.cancel")))
+                                        .clicked()
+                                    {
+                                        event = CanvasEvent::CancelFreeTransform;
+                                    }
+                                });
+                            });
+                    });
+
+                self.transform_bar_pos =
+                    Some(clamp_bar_pos(next_bar_pos, canvas_rect, 410.0, 40.0));
+            }
+        } else if let Some(ts) = text_session.as_mut() {
+            // --- KETIK TEKS LANGSUNG DI ATAS KANVAS (INLINE, ALA PHOTOSHOP / CORELDRAW) ---
+            let font_mm = pt_to_mm(f64::from(ts.data.font_size_pt));
+            let font_px = (font_mm as f32 * pt_per_mm).max(8.0);
+            let live_font =
+                text_font_id(ui.ctx(), &ts.data.font_family, &ts.data.font_style, font_px);
+            let text_col = Color32::from_rgba_unmultiplied(
+                ts.data.color[0],
+                ts.data.color[1],
+                ts.data.color[2],
+                ts.data.color[3],
+            );
+            let text_align2 = match ts.data.alignment {
+                TextAlign::Left => Align2::LEFT_TOP,
+                TextAlign::Center => Align2::CENTER_TOP,
+                TextAlign::Right => Align2::RIGHT_TOP,
+            };
+
+            // Ukur lebar piksel NYATA dari baris terpanjang memakai font asli agar teks
+            // tidak pernah terpotong/melipat paksa ke bawah ("Lor / em / ipsu / m") di zoom mana pun!
+            let max_line_px: f32 = ui.fonts_mut(|fonts| {
+                ts.data
+                    .content
+                    .split('\n')
+                    .map(|line| {
+                        let sample = if line.is_empty() { "M" } else { line };
+                        fonts
+                            .layout_no_wrap(sample.to_owned(), live_font.clone(), text_col)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0_f32, f32::max)
+            });
+            let line_count = ts.data.content.split('\n').count().max(1);
+            let box_w_px = (max_line_px + font_px * 1.1 + 18.0)
+                .max(font_px * 4.0)
+                .max(64.0);
+            let box_h_px = (line_count as f32 * font_px * 1.32).max(font_px * 1.35);
+
+            let anchor_pos = Pos2::new(
+                paper_rect.min.x + ts.x_mm as f32 * pt_per_mm,
+                paper_rect.min.y + ts.y_mm as f32 * pt_per_mm,
+            );
+            let mut actual_edit_rect =
+                Rect::from_min_size(anchor_pos, Vec2::new(box_w_px, box_h_px));
+
+            // Kotak ketik transparan tepat di atas kertas memakai font, ukuran, warna, & perataan asli!
+            egui::Area::new(egui::Id::unique("canvas_inline_text_editor"))
+                .fixed_pos(anchor_pos)
+                .constrain(false)
+                .default_width(box_w_px)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(box_w_px);
+                    ui.set_width(box_w_px);
+                    ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
+                    ui.visuals_mut().selection.bg_fill =
+                        Color32::from_rgba_unmultiplied(56, 148, 255, 95);
+                    ui.visuals_mut().selection.stroke =
+                        Stroke::new(1.0, Color32::from_rgb(38, 115, 255));
+
+                    let output = egui::TextEdit::multiline(&mut ts.data.content)
+                        .id(egui::Id::unique("canvas_inline_text_edit_widget"))
+                        .frame(egui::Frame::NONE)
+                        .background_color(Color32::TRANSPARENT)
+                        .font(live_font)
+                        .text_color(text_col)
+                        .align(text_align2)
+                        .margin(egui::Margin::ZERO)
+                        .desired_width(box_w_px)
+                        .desired_rows(line_count)
+                        .show(ui);
+
+                    actual_edit_rect = output.response.rect;
+
+                    if ts.focus_requested {
+                        output.response.request_focus();
+                        // Jika masih teks bawaan "Lorem ipsum", blok seluruh teks agar langsung terganti saat mengetik
+                        if ts.data.content == DEFAULT_SAMPLE_TEXT {
+                            let mut state = output.state;
+                            let char_len = ts.data.content.chars().count();
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(char_len),
+                                )));
+                            state.store(ui.ctx(), output.response.id);
+                        }
+                        ts.focus_requested = false;
+                    }
+
+                    let (ctrl_enter, esc_pressed) = ui.input_mut(|i| {
+                        (
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter),
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                        )
+                    });
+                    if ctrl_enter {
+                        event = CanvasEvent::ConfirmTextEdit;
+                    } else if esc_pressed {
+                        event = CanvasEvent::CancelTextEdit;
+                    }
+                });
+
+            // Bingkai putus-putus mengikuti ukuran nyata kotak ketik di atas kertas
+            let frame_rect = actual_edit_rect.expand(3.0);
+            draw_dashed_rect(
+                &canvas_painter,
+                frame_rect,
+                Stroke::new(1.2, Color32::from_rgb(56, 148, 255)),
+                5.0,
+                3.0,
+            );
+
+            // Pegangan geser mungil di tepi atas kotak ketik agar teks bisa dipindah sembari mengetik
+            let move_tab_rect = Rect::from_min_size(
+                Pos2::new(
+                    frame_rect.min.x,
+                    (frame_rect.min.y - 14.0).max(canvas_rect.min.y),
+                ),
+                Vec2::new(22.0, 13.0),
+            );
+            egui::Area::new(egui::Id::unique("canvas_inline_text_move_tab"))
+                .fixed_pos(move_tab_rect.min)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    let (r, drag_resp) =
+                        ui.allocate_exact_size(move_tab_rect.size(), Sense::drag());
+                    let p = theme::palette();
+                    ui.painter().rect_filled(
+                        r,
+                        egui::CornerRadius::same(2),
+                        if drag_resp.hovered() || drag_resp.dragged() {
+                            p.accent_amber_fill
+                        } else {
+                            p.bg_card
+                        },
+                    );
+                    ui.painter().rect_stroke(
+                        r,
+                        egui::CornerRadius::same(2),
+                        Stroke::new(1.0, Color32::from_rgb(56, 148, 255)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        icons::DOTS_SIX,
+                        FontId::proportional(9.5),
+                        p.text_primary,
+                    );
+                    if drag_resp.hovered() || drag_resp.dragged() {
+                        ui.ctx().set_cursor_icon(if drag_resp.dragged() {
+                            CursorIcon::Grabbing
+                        } else {
+                            CursorIcon::Grab
+                        });
+                    }
+                    if drag_resp.dragged() {
+                        let d = drag_resp.drag_delta();
+                        ts.x_mm += f64::from(d.x / pt_per_mm.max(0.01));
+                        ts.y_mm += f64::from(d.y / pt_per_mm.max(0.01));
+                    }
+                });
+
+            // --- BAR KONTEKS MELAYANG TEKS (OPSIONAL: hanya Font, Ukuran, Perataan, Apply/Cancel) ---
+            // Mengikuti centang `Tampilan > Bar Konteks Melayang` (default MATI, sama seperti Crop/Warna/Transform).
+            if self.show_floating_context_bar {
+                let bar_w = 435.0_f32;
+                let bar_h = 38.0_f32;
+                let init_pos = *self.text_editor_pos.get_or_insert_with(|| {
+                    let x = frame_rect.center().x - bar_w * 0.5;
+                    let y = if canvas_rect.max.y - frame_rect.max.y >= bar_h + 14.0 {
+                        frame_rect.max.y + 10.0
+                    } else {
+                        frame_rect.min.y - bar_h - 14.0
+                    };
+                    clamp_bar_pos(Pos2::new(x, y), canvas_rect, bar_w, bar_h)
+                });
+                let mut next_pos = clamp_bar_pos(init_pos, canvas_rect, bar_w, bar_h);
+
+                egui::Area::new(egui::Id::unique("text_floating_format_bar"))
+                    .fixed_pos(next_pos)
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style())
+                            .fill(theme::bg_card())
+                            .stroke(Stroke::new(1.0, theme::border_strong()))
+                            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
+                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let grip = theme::draw_grip_dots(
+                                        ui,
+                                        false,
+                                        &tr("text.float.drag_tip"),
+                                    );
+                                    if grip.dragged() {
+                                        next_pos += grip.drag_delta();
+                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                    }
+
+                                    // Pemilih Font dengan sampel huruf nyata
+                                    let catalog = system_font_catalog();
+                                    let sample_txt = ts.data.content.clone();
+                                    let cur_style = ts.data.font_style.clone();
+                                    let mut picked: Option<(String, String, u16, bool)> = None;
+                                    show_font_family_picker(
+                                        ui,
+                                        "float_text_font_combo",
+                                        &mut ts.data.font_family,
+                                        |face| {
+                                            let target = catalog
+                                                .find_family(&face.family)
+                                                .and_then(|fam| {
+                                                    fam.faces.iter().find(|f| {
+                                                        f.style.eq_ignore_ascii_case(&cur_style)
+                                                    })
+                                                })
+                                                .unwrap_or(face);
+                                            picked = Some((
+                                                target.family.clone(),
+                                                target.style.clone(),
+                                                target.weight,
+                                                target.is_italic,
+                                            ));
+                                        },
+                                        Some(sample_txt.as_str()),
+                                        135.0,
+                                    );
+                                    if let Some((fam, st, w, it)) = picked {
+                                        ts.data.apply_font_face(fam, st, w, it);
+                                    }
+
+                                    // Ukuran pt
+                                    ui.add_sized(
+                                        Vec2::new(52.0, 22.0),
+                                        egui::DragValue::new(&mut ts.data.font_size_pt)
+                                            .speed(0.5)
+                                            .range(MIN_FONT_SIZE_PT..=MAX_FONT_SIZE_PT)
+                                            .fixed_decimals(0)
+                                            .suffix(" pt"),
+                                    );
+
+                                    // Perataan Kiri / Tengah / Kanan
+                                    for (align, icon) in [
+                                        (TextAlign::Left, icons::TEXT_ALIGN_LEFT),
+                                        (TextAlign::Center, icons::TEXT_ALIGN_CENTER),
+                                        (TextAlign::Right, icons::TEXT_ALIGN_RIGHT),
+                                    ] {
+                                        if ui
+                                            .selectable_label(ts.data.alignment == align, icon)
+                                            .on_hover_text(align.label())
+                                            .clicked()
+                                        {
+                                            ts.data.alignment = align;
+                                        }
+                                    }
+
+                                    ui.separator();
+
+                                    if ui
+                                        .add(theme::confirm_bar_button(format!(
+                                            "{} {}",
+                                            icons::CHECK,
+                                            tr("common.apply")
+                                        )))
+                                        .on_hover_text(format!(
+                                            "{} (Ctrl+Enter)",
+                                            tr("common.apply")
+                                        ))
                                         .clicked()
                                     {
                                         event = CanvasEvent::ConfirmTextEdit;
                                     }
                                     if ui
-                                        .add(theme::cancel_bar_button(format!(
-                                            "{} (Esc)",
-                                            tr("common.cancel")
-                                        )))
+                                        .add(theme::cancel_bar_button(tr("common.cancel")))
+                                        .on_hover_text(format!("{} (Esc)", tr("common.cancel")))
                                         .clicked()
                                     {
                                         event = CanvasEvent::CancelTextEdit;
                                     }
-                                },
-                            );
-                        });
-                });
+                                });
+                            });
+                    });
 
-            self.text_editor_pos = Some(clamp_bar_pos(next_pos, canvas_rect, editor_w, editor_h));
+                self.text_editor_pos = Some(clamp_bar_pos(next_pos, canvas_rect, bar_w, bar_h));
+            }
         } else if !selected_layers.is_empty() || instant_selected_override.is_some() {
             let instant_slice = instant_selected_override.map(|id| [id]);
             let draw_selected: &[LayerId] = match instant_slice.as_ref() {
@@ -2985,6 +3217,74 @@ fn draw_canvas_cut_marks(
     }
 }
 
+/// Menggambar badan kertas & garis tepi halus bingkai Polaroid di kanvas / pratinjau.
+pub fn draw_polaroid_card_chrome(
+    painter: &egui::Painter,
+    card_rect: Rect,
+    frame: &PolaroidFrame,
+    pt_per_mm: f32,
+) {
+    let fill = Color32::from_rgba_unmultiplied(
+        frame.frame_color[0],
+        frame.frame_color[1],
+        frame.frame_color[2],
+        frame.frame_color[3],
+    );
+    painter.rect_filled(card_rect, 0.0, fill);
+    if frame.outer_border {
+        let col = Color32::from_rgba_unmultiplied(
+            POLAROID_OUTER_BORDER_RGBA[0],
+            POLAROID_OUTER_BORDER_RGBA[1],
+            POLAROID_OUTER_BORDER_RGBA[2],
+            POLAROID_OUTER_BORDER_RGBA[3],
+        );
+        let sw = (POLAROID_OUTER_BORDER_MM as f32 * pt_per_mm).clamp(0.75, 2.0);
+        painter.rect_stroke(
+            card_rect,
+            0.0,
+            Stroke::new(sw, col),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Menggambar teks caption di area dagu bawah Polaroid secara rapi & terpusat vertikal.
+pub fn draw_polaroid_caption(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    cap_rect: Rect,
+    frame: &PolaroidFrame,
+    pt_per_mm: f32,
+) {
+    let text = frame.caption.trim();
+    if text.is_empty() || cap_rect.width() < 8.0 || cap_rect.height() < 6.0 {
+        return;
+    }
+    let font_px = (pt_to_mm(f64::from(frame.caption_font_size_pt)) as f32 * pt_per_mm)
+        .clamp(4.0, (cap_rect.height() * 0.65).max(4.0));
+    let font_id = text_font_id(ctx, &frame.caption_font_family, "Regular", font_px);
+    let col = Color32::from_rgba_unmultiplied(
+        frame.caption_color[0],
+        frame.caption_color[1],
+        frame.caption_color[2],
+        frame.caption_color[3],
+    );
+    let pad_x = (cap_rect.width() * 0.06).max(2.0);
+    let (align, anchor_x) = match frame.caption_align {
+        TextAlign::Left => (Align2::LEFT_CENTER, cap_rect.min.x + pad_x),
+        TextAlign::Center => (Align2::CENTER_CENTER, cap_rect.center().x),
+        TextAlign::Right => (Align2::RIGHT_CENTER, cap_rect.max.x - pad_x),
+    };
+    let clipped = painter.with_clip_rect(cap_rect);
+    clipped.text(
+        Pos2::new(anchor_x, cap_rect.center().y),
+        align,
+        text,
+        font_id,
+        col,
+    );
+}
+
 /// Menggambar satu Layer Teks ke kanvas sesuai ukuran tipografi (pt -> mm -> layar),
 /// keluarga font, gaya tebal/miring, warna, dan perataan.
 fn draw_text_layer(
@@ -3184,12 +3484,22 @@ fn show_canvas_context_menu(
         if ctx_menu_item(
             ui,
             icons::IMAGE_SQUARE,
-            theme::icon_cyan(),
+            theme::text_secondary(),
             &tr("canvas.ctx.add_placeholder"),
             Some(ShortcutAction::AddPlaceholder.label()),
             true,
         ) {
             chosen = Some(ContextMenuAction::OpenPlaceholderDialog);
+        }
+        if ctx_menu_item(
+            ui,
+            icons::FRAME_CORNERS,
+            theme::text_secondary(),
+            &tr("menu.object.add_polaroid"),
+            Some(ShortcutAction::AddPolaroid.label()),
+            true,
+        ) {
+            chosen = Some(ContextMenuAction::OpenPolaroidAddDialog);
         }
         ui.separator();
         if ctx_menu_item(
@@ -3306,17 +3616,44 @@ fn show_canvas_context_menu(
         ) {
             chosen = Some(ContextMenuAction::FreeTransform(primary_id));
         }
-        if single_placeholder {
-            if ctx_menu_item(
+        if single_placeholder
+            && ctx_menu_item(
                 ui,
                 icons::IMAGES,
-                theme::icon_emerald(),
+                theme::text_secondary(),
                 &tr("opt.fill_from_file"),
                 None,
                 true,
-            ) {
-                chosen = Some(ContextMenuAction::FillPlaceholderFromFile(primary_id));
-            }
+            )
+        {
+            chosen = Some(ContextMenuAction::FillPlaceholderFromFile(primary_id));
+        }
+    }
+
+    // Bingkai Polaroid (berlaku untuk 1 atau banyak layer foto/placeholder sekaligus)
+    let any_non_text_unlocked = selected_layers.iter().any(|id| {
+        document
+            .layer_by_id(*id)
+            .is_some_and(|l| !l.locked && !l.is_text())
+    });
+    if any_non_text_unlocked {
+        if !single_sel {
+            ui.separator();
+        }
+        if ctx_menu_item(
+            ui,
+            icons::FRAME_CORNERS,
+            theme::text_secondary(),
+            &tr("menu.object.edit_polaroid"),
+            None,
+            true,
+        ) {
+            chosen = Some(ContextMenuAction::EditPolaroidSelected);
+        }
+    }
+
+    if single_sel {
+        if single_placeholder {
             if ctx_menu_item(
                 ui,
                 icons::CLIPBOARD,
@@ -4226,17 +4563,15 @@ fn draw_placeholder_slot(
     _rotation_quarter: u8,
     is_drop_target: bool,
 ) {
-    let (fill, border_col, icon_col) = if is_drop_target {
+    let (fill, border_col) = if is_drop_target {
         (
             Color32::from_rgba_unmultiplied(229, 164, 59, 64),
             theme::accent_amber(),
-            Color32::from_rgb(168, 98, 12),
         )
     } else {
         (
             Color32::from_rgb(238, 242, 248),
             Color32::from_rgb(122, 140, 168),
-            Color32::from_rgb(112, 128, 154),
         )
     };
 
@@ -4257,25 +4592,6 @@ fn draw_placeholder_slot(
             3.5,
         );
     }
-
-    let min_dim = rect.width().min(rect.height());
-    if min_dim < 20.0 {
-        return;
-    }
-
-    let icon_sz = (min_dim * 0.32).clamp(12.0, 30.0);
-    let icon = if is_drop_target {
-        icons::DOWNLOAD_SIMPLE
-    } else {
-        icons::IMAGE_SQUARE
-    };
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        icon,
-        FontId::proportional(icon_sz),
-        icon_col,
-    );
 }
 
 /// Menghitung `(zoom, pan_offset)` ideal agar persegi objek `(x, y, w, h)` dalam mm tampil besar,

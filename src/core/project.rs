@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::core::color::apply_color_adjustments_rgba;
+use crate::core::color::{ColorAdjustments, apply_color_adjustments_rgba_sized};
+use crate::core::crop::CropRect;
 use crate::core::document::{
     CutMarksSettings, Document, DocumentSettings, GuideLine, Layer, LayerKind,
 };
@@ -47,6 +48,10 @@ struct SerializedAsset {
     id: ImageAssetId,
     original_width_px: u32,
     original_height_px: u32,
+    #[serde(default)]
+    default_crop: CropRect,
+    #[serde(default)]
+    default_color: ColorAdjustments,
     source: SerializedAssetSource,
 }
 
@@ -193,6 +198,8 @@ pub fn save_project_to_file(document: &Document, path: &Path) -> Result<(), Stri
             id: asset.id,
             original_width_px: asset.original_width_px,
             original_height_px: asset.original_height_px,
+            default_crop: asset.default_crop,
+            default_color: asset.default_color,
             source,
         });
     }
@@ -315,6 +322,35 @@ fn render_project_thumbnail_image(document: &Document) -> RgbaImage {
         let dst_w = (layer.width_mm * scale).round().max(1.0) as u32;
         let dst_h = (layer.height_mm * scale).round().max(1.0) as u32;
 
+        // Jika layer memiliki bingkai Polaroid: gambar kartu luar lalu arahkan isi ke jendela foto
+        let (img_x, img_y, img_w, img_h) = if let Some(frame) = &layer.polaroid {
+            let fc = frame.frame_color;
+            fill_rect_with_border(
+                &mut page,
+                dst_x,
+                dst_y,
+                dst_w,
+                dst_h,
+                Rgba([fc[0], fc[1], fc[2], fc[3]]),
+                Rgba([184, 189, 198, 255]),
+            );
+            let (wx, wy, ww, wh) = frame.photo_window_mm(
+                layer.x_mm,
+                layer.y_mm,
+                layer.width_mm,
+                layer.height_mm,
+                layer.rotation_quarter,
+            );
+            (
+                (wx * scale).round() as i32,
+                (wy * scale).round() as i32,
+                (ww * scale).round().max(1.0) as u32,
+                (wh * scale).round().max(1.0) as u32,
+            )
+        } else {
+            (dst_x, dst_y, dst_w, dst_h)
+        };
+
         match &layer.kind {
             LayerKind::Image { asset_id } => {
                 let Some(asset) = document.assets.get(asset_id) else {
@@ -362,22 +398,23 @@ fn render_project_thumbnail_image(document: &Document) -> RgbaImage {
                 // Warna
                 if !layer.color.is_neutral() {
                     let (sw, sh) = src_img.dimensions();
-                    let adjusted = apply_color_adjustments_rgba(src_img.as_raw(), layer.color);
+                    let adjusted =
+                        apply_color_adjustments_rgba_sized(src_img.as_raw(), sw, sh, layer.color);
                     if let Some(adj_img) = RgbaImage::from_raw(sw, sh, adjusted) {
                         src_img = adj_img;
                     }
                 }
 
-                let resized = image::imageops::resize(&src_img, dst_w, dst_h, FilterType::Triangle);
-                blit_rgba(&mut page, &resized, dst_x, dst_y);
+                let resized = image::imageops::resize(&src_img, img_w, img_h, FilterType::Triangle);
+                blit_rgba(&mut page, &resized, img_x, img_y);
             }
             LayerKind::Placeholder { .. } => {
                 fill_rect_with_border(
                     &mut page,
-                    dst_x,
-                    dst_y,
-                    dst_w,
-                    dst_h,
+                    img_x,
+                    img_y,
+                    img_w,
+                    img_h,
                     Rgba([232, 238, 246, 255]),
                     Rgba([130, 148, 174, 255]),
                 );
@@ -536,6 +573,8 @@ pub fn load_project_from_file(path: &Path) -> Result<LoadedProject, String> {
                     origin,
                     original_width_px: meta.original_width_px,
                     original_height_px: meta.original_height_px,
+                    default_crop: meta.default_crop,
+                    default_color: meta.default_color,
                     preview,
                 },
                 warn,
@@ -688,6 +727,7 @@ mod tests {
             brightness: 15.0,
             contrast: 10.0,
             saturation: -25.0,
+            ..Default::default()
         };
         mgr.execute(
             &mut doc,

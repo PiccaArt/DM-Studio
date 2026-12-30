@@ -12,6 +12,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icons;
 
 use crate::core::color::ColorAdjustments;
+use crate::core::crop::CropRect;
 use crate::core::document::Document;
 use crate::core::i18n::tr;
 use crate::core::image_asset::ImageAssetId;
@@ -51,6 +52,14 @@ pub enum PhotoAssetsEvent {
     },
     /// Menghapus foto yang tidak sedang dipakai dari baki aset.
     RemoveAsset {
+        asset_id: ImageAssetId,
+    },
+    /// Membuka editor Crop penuh menempel untuk foto aset ini.
+    OpenAssetCrop {
+        asset_id: ImageAssetId,
+    },
+    /// Membuka editor Warna & Efek penuh menempel untuk foto aset ini.
+    OpenAssetColor {
         asset_id: ImageAssetId,
     },
     /// Pengguna melepas seretan kartu foto pada posisi layar `drop_pos`.
@@ -162,16 +171,25 @@ impl PhotoAssetsPanel {
         };
 
         let neutral_key = ColorAdjustments::neutral().cache_key();
-        let tex = textures.get(&(drag.asset_id, neutral_key));
-        let (orig_w, orig_h) = document
-            .and_then(|d| d.assets.get(&drag.asset_id))
-            .map_or((4, 3), |a| {
-                (a.original_width_px.max(1), a.original_height_px.max(1))
+        let asset_ref = document.and_then(|d| d.assets.get(&drag.asset_id));
+        let (orig_w, orig_h, crop, color_key) =
+            asset_ref.map_or((4, 3, CropRect::full(), neutral_key), |a| {
+                (
+                    a.original_width_px.max(1),
+                    a.original_height_px.max(1),
+                    a.default_crop.clamped(),
+                    a.default_color.cache_key(),
+                )
             });
+        let tex = textures
+            .get(&(drag.asset_id, color_key))
+            .or_else(|| textures.get(&(drag.asset_id, neutral_key)));
+        let crop_w = (orig_w as f32 * crop.width as f32).max(1.0);
+        let crop_h = (orig_h as f32 * crop.height as f32).max(1.0);
         let (eff_w, eff_h) = if drag.rotation_quarter % 2 == 1 {
-            (orig_h as f32, orig_w as f32)
+            (crop_h, crop_w)
         } else {
-            (orig_w as f32, orig_h as f32)
+            (crop_w, crop_h)
         };
 
         let max_side = 86.0_f32;
@@ -210,6 +228,7 @@ impl PhotoAssetsPanel {
                 &painter,
                 tex.id(),
                 img_rect,
+                crop,
                 drag.rotation_quarter,
                 Color32::from_white_alpha(240),
             );
@@ -390,21 +409,12 @@ impl PhotoAssetsPanel {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 ui.set_max_width((avail_w - 16.0).max(120.0));
-                ui.label(RichText::new(icons::IMAGES).size(28.0).color(p.text_muted));
+                ui.label(RichText::new(icons::IMAGES).size(24.0).color(p.text_muted));
                 ui.add_space(6.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(tr("panel.photo_assets.empty"))
                             .size(11.0)
-                            .color(p.text_muted),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(4.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(tr("panel.photo_assets.formats_hint"))
-                            .size(10.0)
                             .color(p.text_muted),
                     )
                     .wrap(),
@@ -501,11 +511,20 @@ impl PhotoAssetsPanel {
                                 StrokeKind::Inside,
                             );
 
-                            // Hitung ukuran pratinjau proporsional di tengah area thumbnail
+                            // Hitung ukuran pratinjau proporsional di tengah area thumbnail (mengikuti default_crop)
+                            let asset_info = doc.assets.get(&asset_id);
+                            let default_crop =
+                                asset_info.map_or(CropRect::full(), |a| a.default_crop.clamped());
+                            let default_color =
+                                asset_info.map_or(ColorAdjustments::neutral(), |a| a.default_color);
+                            let has_crop = !default_crop.is_full();
+                            let has_color = !default_color.is_neutral();
+                            let crop_w_px = (orig_w as f32 * default_crop.width as f32).max(1.0);
+                            let crop_h_px = (orig_h as f32 * default_crop.height as f32).max(1.0);
                             let (eff_w, eff_h) = if rot % 2 == 1 {
-                                (orig_h as f32, orig_w as f32)
+                                (crop_h_px, crop_w_px)
                             } else {
-                                (orig_w as f32, orig_h as f32)
+                                (crop_w_px, crop_h_px)
                             };
                             let inner_pad = 6.0;
                             let inner_avail_w = (well_rect.width() - inner_pad * 2.0).max(24.0);
@@ -514,11 +533,15 @@ impl PhotoAssetsPanel {
                             let draw_size = Vec2::new(eff_w * scale, eff_h * scale);
                             let img_rect = Rect::from_center_size(well_rect.center(), draw_size);
 
-                            if let Some(tex) = textures.get(&(asset_id, neutral_key)) {
+                            let thumb_tex = textures
+                                .get(&(asset_id, default_color.cache_key()))
+                                .or_else(|| textures.get(&(asset_id, neutral_key)));
+                            if let Some(tex) = thumb_tex {
                                 paint_rotated_texture(
                                     painter,
                                     tex.id(),
                                     img_rect,
+                                    default_crop,
                                     rot,
                                     Color32::WHITE,
                                 );
@@ -581,16 +604,20 @@ impl PhotoAssetsPanel {
                                 );
                             }
 
-                            // Tombol ikon mengambang di pojok kanan atas thumbnail: Putar 90° & Hapus
+                            // Tombol ikon mengambang grid 2×2 di pojok kanan atas thumbnail:
+                            // Baris 1: Putar 90° & Hapus
+                            // Baris 2 (tepat di bawahnya): Crop & Warna
                             let btn_sz = Vec2::new(22.0, 22.0);
-                            let del_rect = Rect::from_min_size(
-                                Pos2::new(well_rect.max.x - btn_sz.x - 4.0, well_rect.min.y + 4.0),
-                                btn_sz,
-                            );
-                            let rot_rect = Rect::from_min_size(
-                                Pos2::new(del_rect.min.x - btn_sz.x - 4.0, well_rect.min.y + 4.0),
-                                btn_sz,
-                            );
+                            let btn_gap = 4.0;
+                            let row1_y = well_rect.min.y + 4.0;
+                            let row2_y = row1_y + btn_sz.y + btn_gap;
+                            let col2_x = well_rect.max.x - btn_sz.x - 4.0;
+                            let col1_x = col2_x - btn_sz.x - btn_gap;
+
+                            let rot_rect = Rect::from_min_size(Pos2::new(col1_x, row1_y), btn_sz);
+                            let del_rect = Rect::from_min_size(Pos2::new(col2_x, row1_y), btn_sz);
+                            let crop_rect = Rect::from_min_size(Pos2::new(col1_x, row2_y), btn_sz);
+                            let color_rect = Rect::from_min_size(Pos2::new(col2_x, row2_y), btn_sz);
 
                             let rot_clicked = draw_overlay_icon_button(
                                 ui,
@@ -598,6 +625,7 @@ impl PhotoAssetsPanel {
                                 ui.scope_id().with(("asset_rot", asset_id.0)),
                                 icons::ARROW_CLOCKWISE,
                                 true,
+                                rot != 0,
                                 &tr("panel.photo_assets.rotate_tip"),
                             );
                             if rot_clicked {
@@ -616,17 +644,49 @@ impl PhotoAssetsPanel {
                                 ui.scope_id().with(("asset_del", asset_id.0)),
                                 icons::TRASH,
                                 can_delete,
+                                false,
                                 &del_tip,
                             );
                             if del_clicked && can_delete {
                                 event = PhotoAssetsEvent::RemoveAsset { asset_id };
                             }
 
+                            let crop_clicked = draw_overlay_icon_button(
+                                ui,
+                                crop_rect,
+                                ui.scope_id().with(("asset_crop", asset_id.0)),
+                                icons::CROP,
+                                true,
+                                has_crop,
+                                &tr("panel.photo_assets.crop_tip"),
+                            );
+                            if crop_clicked {
+                                self.selected_asset = Some(asset_id);
+                                event = PhotoAssetsEvent::OpenAssetCrop { asset_id };
+                            }
+
+                            let color_clicked = draw_overlay_icon_button(
+                                ui,
+                                color_rect,
+                                ui.scope_id().with(("asset_color", asset_id.0)),
+                                icons::SUN,
+                                true,
+                                has_color,
+                                &tr("panel.photo_assets.color_tip"),
+                            );
+                            if color_clicked {
+                                self.selected_asset = Some(asset_id);
+                                event = PhotoAssetsEvent::OpenAssetColor { asset_id };
+                            }
+
                             // Mulai drag jika pengguna menekan & menyeret area thumbnail (bukan tombol pojok)
                             let pointer_on_overlay = ui.input(|i| {
-                                i.pointer
-                                    .interact_pos()
-                                    .is_some_and(|p| rot_rect.contains(p) || del_rect.contains(p))
+                                i.pointer.interact_pos().is_some_and(|pt| {
+                                    rot_rect.contains(pt)
+                                        || del_rect.contains(pt)
+                                        || crop_rect.contains(pt)
+                                        || color_rect.contains(pt)
+                                })
                             });
                             if well_resp.hovered() && !pointer_on_overlay {
                                 ui.ctx().set_cursor_icon(if is_being_dragged {
@@ -804,6 +864,7 @@ fn draw_overlay_icon_button(
     id: egui::Id,
     icon: &str,
     enabled: bool,
+    active: bool,
     tooltip: &str,
 ) -> bool {
     let p = theme::palette();
@@ -816,16 +877,22 @@ fn draw_overlay_icon_button(
     let hovered = enabled && resp.hovered();
     let fill = if hovered {
         p.bg_control_hover
+    } else if active && enabled {
+        p.accent_amber_fill
     } else {
         p.bg_card_header
     };
     let stroke = if hovered {
         Stroke::new(1.0, p.accent_amber)
+    } else if active && enabled {
+        Stroke::new(1.0, p.accent_amber_border)
     } else {
         Stroke::new(1.0, p.border_subtle)
     };
     let icon_col = if !enabled {
         p.icon_disabled
+    } else if active {
+        p.accent_amber
     } else if hovered {
         p.text_primary
     } else {
@@ -833,8 +900,13 @@ fn draw_overlay_icon_button(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), fill);
-    painter.rect_stroke(rect, CornerRadius::same(5), stroke, StrokeKind::Inside);
+    painter.rect_filled(rect, CornerRadius::same(theme::CONTROL_RADIUS), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(theme::CONTROL_RADIUS),
+        stroke,
+        StrokeKind::Inside,
+    );
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -852,38 +924,45 @@ fn draw_overlay_icon_button(
     clicked
 }
 
-/// Menggambar tekstur dengan rotasi kelipatan 90° searah jarum jam (tanpa mengubah foto asli).
+/// Menggambar tekstur dengan area `crop` dan rotasi kelipatan 90° searah jarum jam (tanpa mengubah foto asli).
 fn paint_rotated_texture(
     painter: &egui::Painter,
     tex_id: egui::TextureId,
     rect: Rect,
+    crop: CropRect,
     rotation_quarter: u8,
     tint: Color32,
 ) {
+    let c = crop.clamped();
+    let u0 = c.x as f32;
+    let v0 = c.y as f32;
+    let u1 = (c.x + c.width) as f32;
+    let v1 = (c.y + c.height) as f32;
+
     let uv = match rotation_quarter % 4 {
         1 => [
-            Pos2::new(0.0, 1.0),
-            Pos2::new(0.0, 0.0),
-            Pos2::new(1.0, 0.0),
-            Pos2::new(1.0, 1.0),
+            Pos2::new(u0, v1),
+            Pos2::new(u0, v0),
+            Pos2::new(u1, v0),
+            Pos2::new(u1, v1),
         ],
         2 => [
-            Pos2::new(1.0, 1.0),
-            Pos2::new(0.0, 1.0),
-            Pos2::new(0.0, 0.0),
-            Pos2::new(1.0, 0.0),
+            Pos2::new(u1, v1),
+            Pos2::new(u0, v1),
+            Pos2::new(u0, v0),
+            Pos2::new(u1, v0),
         ],
         3 => [
-            Pos2::new(1.0, 0.0),
-            Pos2::new(1.0, 1.0),
-            Pos2::new(0.0, 1.0),
-            Pos2::new(0.0, 0.0),
+            Pos2::new(u1, v0),
+            Pos2::new(u1, v1),
+            Pos2::new(u0, v1),
+            Pos2::new(u0, v0),
         ],
         _ => [
-            Pos2::new(0.0, 0.0),
-            Pos2::new(1.0, 0.0),
-            Pos2::new(1.0, 1.0),
-            Pos2::new(0.0, 1.0),
+            Pos2::new(u0, v0),
+            Pos2::new(u1, v0),
+            Pos2::new(u1, v1),
+            Pos2::new(u0, v1),
         ],
     };
 

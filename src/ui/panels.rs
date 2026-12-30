@@ -54,6 +54,8 @@ pub enum PanelEvent {
     SwitchToTab(usize),
     OpenAutoLayoutDialog,
     OpenPlaceholderDialog,
+    OpenPolaroidAddDialog,
+    OpenPolaroidEditSelected,
     FillPlaceholderFromFile(LayerId),
     ClearLayerToPlaceholder(LayerId),
     OpenExportPdfDialog,
@@ -839,6 +841,25 @@ pub fn show_menu_bar(
                 ) {
                     event = PanelEvent::OpenPlaceholderDialog;
                 }
+                if menu_item(
+                    ui,
+                    icons::FRAME_CORNERS,
+                    &tr("menu.object.add_polaroid"),
+                    Some(ShortcutAction::AddPolaroid),
+                    true,
+                ) {
+                    event = PanelEvent::OpenPolaroidAddDialog;
+                }
+                let can_edit_polaroid = selected_is_image || selected_is_placeholder;
+                if menu_item(
+                    ui,
+                    icons::FRAME_CORNERS,
+                    &tr("menu.object.edit_polaroid"),
+                    None,
+                    can_edit_polaroid,
+                ) {
+                    event = PanelEvent::OpenPolaroidEditSelected;
+                }
                 if selected_is_placeholder
                     && let Some(id) = primary_selected
                     && menu_item(
@@ -1464,9 +1485,9 @@ pub fn show_layer_box_contents(
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         let (eye_icon, eye_col) = if layer.visible {
-                                            (icons::EYE, theme::icon_emerald())
+                                            (icons::EYE, theme::text_secondary())
                                         } else {
-                                            (icons::EYE_SLASH, theme::text_muted())
+                                            (icons::EYE_SLASH, theme::icon_disabled())
                                         };
                                         let eye_resp = ui
                                             .add(
@@ -1576,7 +1597,18 @@ pub fn show_layer_box_contents(
                                         let dim_text =
                                             unit.format_dims(layer.width_mm, layer.height_mm);
                                         let subtitle = if layer.is_placeholder() {
-                                            format!("{} • {dim_text}", tr("layer.meta.placeholder"))
+                                            if layer.polaroid.is_some() {
+                                                format!(
+                                                    "{} • {} • {dim_text}",
+                                                    tr("layer.meta.polaroid"),
+                                                    tr("layer.meta.placeholder")
+                                                )
+                                            } else {
+                                                format!(
+                                                    "{} • {dim_text}",
+                                                    tr("layer.meta.placeholder")
+                                                )
+                                            }
                                         } else if let Some(text_data) = layer.text_data() {
                                             format!(
                                                 "{} • {:.0} pt ({})",
@@ -1589,6 +1621,10 @@ pub fn show_layer_box_contents(
                                             )
                                         } else {
                                             let mut extra = String::new();
+                                            if layer.polaroid.is_some() {
+                                                extra.push_str(" • ");
+                                                extra.push_str(&tr("layer.meta.polaroid"));
+                                            }
                                             if !layer.crop.is_full() {
                                                 extra.push_str(" • ");
                                                 extra.push_str(&tr("layer.meta.crop"));
@@ -1915,8 +1951,8 @@ pub fn show_layer_box_contents(
             );
             ui.add_space(6.0);
 
-            // Hitung ukuran 7 tombol & jarak secara dinamis mengikuti lebar panel saat digeser
-            const TOTAL_BTNS: f32 = 7.0;
+            // Hitung ukuran 6 tombol & jarak secara dinamis mengikuti lebar panel saat digeser
+            const TOTAL_BTNS: f32 = 6.0;
             let gap = if avail_w >= 245.0 {
                 5.0
             } else if avail_w >= 205.0 {
@@ -1925,7 +1961,7 @@ pub fn show_layer_box_contents(
                 2.5
             };
             let min_center_gap = if avail_w >= 245.0 { 10.0 } else { gap + 2.0 };
-            let btn_w = ((avail_w - 5.0 * gap - min_center_gap) / TOTAL_BTNS)
+            let btn_w = ((avail_w - 4.0 * gap - min_center_gap) / TOTAL_BTNS)
                 .floor()
                 .clamp(18.0, 29.0);
             let btn_h = 26.0;
@@ -1937,7 +1973,7 @@ pub fn show_layer_box_contents(
             } else {
                 14.5
             };
-            let used_w = TOTAL_BTNS * btn_w + 5.0 * gap;
+            let used_w = TOTAL_BTNS * btn_w + 4.0 * gap;
             let center_gap = (avail_w - used_w).max(gap);
 
             ui.horizontal(|ui| {
@@ -1972,7 +2008,7 @@ pub fn show_layer_box_contents(
                                 )
                                 .fill(fill)
                                 .stroke(stroke)
-                                .corner_radius(egui::CornerRadius::same(7)),
+                                .corner_radius(egui::CornerRadius::same(theme::CONTROL_RADIUS)),
                             )
                         })
                         .inner
@@ -1981,25 +2017,12 @@ pub fn show_layer_box_contents(
                     enabled && resp.clicked()
                 };
 
-                // Grup Kiri (3 tombol tambah: Impor, Teks, Placeholder)
-                if footer_btn(
-                    ui,
-                    icons::IMAGES,
-                    theme::icon_emerald(),
-                    has_doc,
-                    format!(
-                        "{} ({})",
-                        tr("panel.layer.import_tip"),
-                        ShortcutAction::ImportPhotos.label()
-                    ),
-                ) {
-                    event = PanelEvent::ImportPhotos;
-                }
-                ui.add_space(gap);
+                let neutral_footer = theme::text_primary();
+                // Grup Kiri (2 tombol tambah: Teks, Placeholder)
                 if footer_btn(
                     ui,
                     icons::TEXT_T,
-                    theme::icon_violet(),
+                    neutral_footer,
                     has_doc,
                     format!(
                         "{} ({})",
@@ -2013,7 +2036,7 @@ pub fn show_layer_box_contents(
                 if footer_btn(
                     ui,
                     icons::IMAGE_SQUARE,
-                    theme::icon_cyan(),
+                    neutral_footer,
                     has_doc,
                     format!(
                         "{} ({})",
@@ -2031,7 +2054,7 @@ pub fn show_layer_box_contents(
                 if footer_btn(
                     ui,
                     icons::ARROW_UP,
-                    theme::icon_sky(),
+                    neutral_footer,
                     single_sel.is_some(),
                     tr("panel.layer.move_up_tip"),
                 ) && let Some(id) = single_sel
@@ -2045,7 +2068,7 @@ pub fn show_layer_box_contents(
                 if footer_btn(
                     ui,
                     icons::ARROW_DOWN,
-                    theme::icon_sky(),
+                    neutral_footer,
                     single_sel.is_some(),
                     tr("panel.layer.move_down_tip"),
                 ) && let Some(id) = single_sel
@@ -2059,7 +2082,7 @@ pub fn show_layer_box_contents(
                 if footer_btn(
                     ui,
                     icons::STACK_PLUS,
-                    theme::icon_amber(),
+                    neutral_footer,
                     has_sel,
                     format!(
                         "{} ({})",
@@ -2073,7 +2096,7 @@ pub fn show_layer_box_contents(
                 if footer_btn(
                     ui,
                     icons::TRASH,
-                    theme::icon_coral(),
+                    neutral_footer,
                     has_sel,
                     format!(
                         "{} ({})",

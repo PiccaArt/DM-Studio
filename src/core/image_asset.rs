@@ -9,6 +9,8 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 
+use crate::core::color::ColorAdjustments;
+use crate::core::crop::CropRect;
 use crate::core::document::RectMm;
 use crate::core::units::px_to_mm;
 
@@ -41,12 +43,18 @@ pub struct PreviewImage {
 }
 
 /// Aset gambar yang tersimpan di dalam dokumen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageAsset {
     pub id: ImageAssetId,
     pub origin: ImageOrigin,
     pub original_width_px: u32,
     pub original_height_px: u32,
+    /// Potongan non-destruktif bawaan aset (diatur lewat Editor Aset di Panel Foto).
+    #[serde(default)]
+    pub default_crop: CropRect,
+    /// Penyesuaian warna non-destruktif bawaan aset (diatur lewat Editor Aset di Panel Foto).
+    #[serde(default)]
+    pub default_color: ColorAdjustments,
     #[serde(skip)]
     pub preview: Option<PreviewImage>,
 }

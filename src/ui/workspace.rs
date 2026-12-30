@@ -298,7 +298,7 @@ impl Default for WorkspaceLayout {
                     last_dock_side: DockSide::Right,
                 },
             ],
-            toolbar_two_columns: false,
+            toolbar_two_columns: true,
             dragging: None,
             floating_z_order: vec![
                 PanelId::Toolbox,
@@ -601,11 +601,7 @@ impl WorkspaceLayout {
     /// Lebar ideal sisi dock jika hanya berisi Kotak Alat (1 kolom atau 2 kolom rapi).
     #[must_use]
     pub fn toolbox_dock_width(&self) -> f32 {
-        if self.toolbar_two_columns {
-            114.0
-        } else {
-            58.0
-        }
+        if self.toolbar_two_columns { 78.0 } else { 48.0 }
     }
 
     /// Mulai proses seret panel lewat titik geser vektor (`⋮⋮`).
@@ -855,17 +851,18 @@ pub fn show_panel_header(
 ) -> PanelHeaderAction {
     let mut action = PanelHeaderAction::None;
 
+    let hdr_r = if is_floating { theme::CARD_RADIUS } else { 0 };
     egui::Frame::NONE
         .fill(theme::bg_card_header())
         .corner_radius(CornerRadius {
-            nw: theme::CARD_RADIUS,
-            ne: theme::CARD_RADIUS,
-            sw: if collapsed { theme::CARD_RADIUS } else { 0 },
-            se: if collapsed { theme::CARD_RADIUS } else { 0 },
+            nw: hdr_r,
+            ne: hdr_r,
+            sw: if collapsed { hdr_r } else { 0 },
+            se: if collapsed { hdr_r } else { 0 },
         })
         .inner_margin(egui::Margin::symmetric(
-            if compact_toolbox { 5 } else { 8 },
-            6,
+            if compact_toolbox { 4 } else { 8 },
+            5,
         ))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -934,24 +931,30 @@ pub fn show_panel_header(
                     "Seret untuk melepas (Undock), menukar urutan, atau memindah ke Kiri/Kanan",
                 );
 
-                let default_title = panel_id.header_caps();
-                let title_text = title_override.unwrap_or(&default_title);
-                let title_resp = ui
-                    .add(
-                        egui::Label::new(
-                            RichText::new(title_text)
-                                .size(11.0)
-                                .strong()
-                                .color(theme::text_secondary()),
+                // Sembunyikan teks "TOOLS" saat Toolbox sedang di-dock/pin agar tidak bertumpuk;
+                // tampilkan lagi saat dilepas (floating) atau di kolom lebar.
+                let title_dragged = if compact_toolbox && !is_floating {
+                    false
+                } else {
+                    let default_title = panel_id.header_caps();
+                    let title_text = title_override.unwrap_or(&default_title);
+                    let title_resp = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(title_text)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::text_secondary()),
+                            )
+                            .truncate()
+                            .sense(Sense::click_and_drag()),
                         )
-                        .truncate()
-                        .sense(Sense::click_and_drag()),
-                    )
-                    .on_hover_cursor(CursorIcon::Grab)
-                    .on_hover_text("Seret header ini untuk memindah, Dock, atau Undock kotak");
+                        .on_hover_cursor(CursorIcon::Grab)
+                        .on_hover_text("Seret header ini untuk memindah, Dock, atau Undock kotak");
+                    title_resp.drag_started_by(egui::PointerButton::Primary)
+                };
 
-                if (grip_resp.drag_started_by(egui::PointerButton::Primary)
-                    || title_resp.drag_started_by(egui::PointerButton::Primary))
+                if (grip_resp.drag_started_by(egui::PointerButton::Primary) || title_dragged)
                     && let Some(ptr) = ui.ctx().pointer_interact_pos()
                 {
                     layout.begin_drag(panel_id, ptr, panel_origin);

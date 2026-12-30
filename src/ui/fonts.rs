@@ -159,6 +159,82 @@ pub fn text_font_id(ctx: &egui::Context, family: &str, style: &str, size_screen_
     FontId::proportional(size)
 }
 
+/// Batas ukuran file font (12 MB) untuk pratinjau otomatis saat menggulir dropdown
+/// agar daftar ratusan font Windows tetap ringan & lancar di 60 FPS.
+const DROPDOWN_AUTO_LOAD_MAX_BYTES: u64 = 12 * 1024 * 1024;
+
+/// Memuat sekumpulan font yang sedang tampak di dropdown secara *batch* (maksimal 1 kali
+/// `ctx.set_fonts` per frame) agar pratinjau huruf nyata di daftar font terasa instan.
+pub fn ensure_fonts_loaded_batch(ctx: &egui::Context, requests: &[(&str, &str)]) {
+    if requests.is_empty() {
+        return;
+    }
+    let catalog = system_font_catalog();
+    let Ok(mut guard) = FONT_REGISTRY.lock() else {
+        return;
+    };
+    let Some(reg) = guard.as_mut() else {
+        return;
+    };
+
+    let mut changed = false;
+    for &(family, style) in requests {
+        let Some(face) = catalog.resolve_face(family, style) else {
+            continue;
+        };
+        let key = face.cache_key();
+        if reg.loaded_keys.contains(&key) {
+            continue;
+        }
+        // Lewati file CJK raksasa saat scroll pasif; tetap dimuat saat diklik/dipilih
+        if let Ok(meta) = std::fs::metadata(&face.path)
+            && meta.len() > DROPDOWN_AUTO_LOAD_MAX_BYTES
+        {
+            continue;
+        }
+        let mut chain = Vec::new();
+        if let Ok(bytes) = std::fs::read(&face.path) {
+            let mut fd = FontData::from_owned(bytes);
+            fd.index = face.face_index;
+            reg.defs.font_data.insert(key.clone(), Arc::new(fd));
+            chain.push(key.clone());
+        }
+        for fallback in &reg.default_proportional {
+            if !chain.contains(fallback) {
+                chain.push(fallback.clone());
+            }
+        }
+        reg.defs
+            .families
+            .insert(FontFamily::Name(Arc::from(key.as_str())), chain);
+        reg.loaded_keys.insert(key);
+        changed = true;
+    }
+
+    if changed {
+        ctx.set_fonts(reg.defs.clone());
+    }
+}
+
+/// Mengembalikan `FontId` untuk baris dropdown font: memakai bentuk huruf asli bila sudah dimuat,
+/// atau `FontId::proportional` bila belum/dilewati karena ukuran file terlalu besar.
+#[must_use]
+pub fn dropdown_preview_font_id(family: &str, style: &str, size_screen_pt: f32) -> FontId {
+    let size = size_screen_pt.max(4.0);
+    let catalog = system_font_catalog();
+    let Some(face) = catalog.resolve_face(family, style) else {
+        return FontId::proportional(size);
+    };
+    let key = face.cache_key();
+    if let Ok(guard) = FONT_REGISTRY.lock()
+        && let Some(reg) = guard.as_ref()
+        && reg.loaded_keys.contains(&key)
+    {
+        return FontId::new(size, FontFamily::Name(Arc::from(key.as_str())));
+    }
+    FontId::proportional(size)
+}
+
 fn load_first_available_font(dir: &Path, candidates: &[&str]) -> Option<Vec<u8>> {
     for filename in candidates {
         let full_path = dir.join(filename);

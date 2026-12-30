@@ -558,12 +558,12 @@ mod win32_impl {
     use image::DynamicImage;
     use windows_sys::Win32::Graphics::Gdi::{
         ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateDCW,
-        CreateFontW, CreatePen, DEFAULT_CHARSET, DEFAULT_PITCH, DEVMODEW, DIB_RGB_COLORS, DeleteDC,
-        DeleteObject, FF_DONTCARE, FW_BOLD, FW_NORMAL, GetDeviceCaps, HALFTONE, HDC, HORZRES,
-        LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PHYSICALHEIGHT,
-        PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, PS_SOLID, SRCCOPY, SelectObject,
-        SetBkMode, SetStretchBltMode, SetTextAlign, SetTextColor, StretchDIBits, TA_CENTER,
-        TA_LEFT, TA_RIGHT, TA_TOP, TRANSPARENT, TextOutW, VERTRES,
+        CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DEVMODEW,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_DONTCARE, FW_BOLD, FW_NORMAL, GetDeviceCaps,
+        HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, OUT_DEFAULT_PRECIS,
+        PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, PS_NULL, PS_SOLID,
+        Rectangle, SRCCOPY, SelectObject, SetBkMode, SetStretchBltMode, SetTextAlign, SetTextColor,
+        StretchDIBits, TA_CENTER, TA_LEFT, TA_RIGHT, TA_TOP, TRANSPARENT, TextOutW, VERTRES,
     };
     use windows_sys::Win32::Graphics::Printing::{
         ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, GetPrinterW,
@@ -578,13 +578,14 @@ mod win32_impl {
         PrintJobOptions, PrintPlacementMm, PrinterPaperInfo, PrinterStatus,
         classify_win32_printer_status, compute_print_placement_mm,
     };
-    use crate::core::color::apply_color_adjustments_rgba;
+    use crate::core::color::{ColorCacheKey, apply_color_adjustments_rgba_sized};
     use crate::core::crop::CropRect;
     use crate::core::document::{CutMarksStyle, Document, LayerKind};
     use crate::core::image_asset::ImageAssetId;
     use crate::core::pdf_export::{
         apply_orientation_to_dynamic_image, decode_full_resolution_asset,
     };
+    use crate::core::polaroid::{POLAROID_OUTER_BORDER_MM, POLAROID_OUTER_BORDER_RGBA};
     use crate::core::text::{TextAlign, TextLayerData};
 
     const IDOK_CODE: i32 = 1;
@@ -1063,7 +1064,7 @@ mod win32_impl {
     type DibKey = (
         ImageAssetId,
         (i32, i32, i32, i32),
-        (i32, i32, i32),
+        ColorCacheKey,
         (u8, bool, bool),
     );
 
@@ -1113,7 +1114,7 @@ mod win32_impl {
         let final_rgba = if color.is_neutral() {
             raw_rgba
         } else {
-            apply_color_adjustments_rgba(&raw_rgba, color)
+            apply_color_adjustments_rgba_sized(&raw_rgba, w as u32, h as u32, color)
         };
 
         // Konversi RGBA -> BGRA (komposisi alpha ke kertas putih agar foto PNG transparan tercetak bersih)
@@ -1319,6 +1320,51 @@ mod win32_impl {
 
             match &layer.kind {
                 LayerKind::Image { asset_id } => {
+                    // Gambar kertas Polaroid + tepi halus bila aktif
+                    let (ix, iy, iw, ih) = if let Some(frame) = &layer.polaroid {
+                        unsafe {
+                            let brush = CreateSolidBrush(rgb_colorref(
+                                frame.frame_color[0],
+                                frame.frame_color[1],
+                                frame.frame_color[2],
+                            ));
+                            let border_px =
+                                (POLAROID_OUTER_BORDER_MM * placement.scale * px_per_mm_x)
+                                    .round()
+                                    .max(1.0) as i32;
+                            let pen = if frame.outer_border {
+                                CreatePen(
+                                    PS_SOLID,
+                                    border_px,
+                                    rgb_colorref(
+                                        POLAROID_OUTER_BORDER_RGBA[0],
+                                        POLAROID_OUTER_BORDER_RGBA[1],
+                                        POLAROID_OUTER_BORDER_RGBA[2],
+                                    ),
+                                )
+                            } else {
+                                CreatePen(PS_NULL, 0, 0)
+                            };
+                            let old_brush = SelectObject(hdc, brush);
+                            let old_pen = SelectObject(hdc, pen);
+                            Rectangle(hdc, x, y, x + w, y + h);
+                            SelectObject(hdc, old_pen);
+                            SelectObject(hdc, old_brush);
+                            DeleteObject(pen);
+                            DeleteObject(brush);
+                        }
+                        let (wx, wy, ww, wh) = frame.photo_window_mm(
+                            layer.x_mm,
+                            layer.y_mm,
+                            layer.width_mm,
+                            layer.height_mm,
+                            layer.rotation_quarter,
+                        );
+                        (map_x(wx), map_y(wy), map_w(ww), map_h(wh))
+                    } else {
+                        (x, y, w, h)
+                    };
+
                     let key = (
                         *asset_id,
                         crop_cache_key(layer.crop),
@@ -1351,10 +1397,10 @@ mod win32_impl {
                         unsafe {
                             StretchDIBits(
                                 hdc,
-                                x,
-                                y,
-                                w,
-                                h,
+                                ix,
+                                iy,
+                                iw,
+                                ih,
                                 0,
                                 0,
                                 dib.width,
@@ -1363,6 +1409,46 @@ mod win32_impl {
                                 &bmi,
                                 DIB_RGB_COLORS,
                                 SRCCOPY,
+                            );
+                        }
+                    }
+
+                    // Cetak caption di dagu bawah Polaroid
+                    if let Some(frame) = &layer.polaroid
+                        && !frame.caption.trim().is_empty()
+                    {
+                        let (cx, cy, cw, ch) = frame.caption_rect_mm(
+                            layer.x_mm,
+                            layer.y_mm,
+                            layer.width_mm,
+                            layer.height_mm,
+                            layer.rotation_quarter,
+                        );
+                        let cap_h_px = map_h(ch);
+                        let font_px = (f64::from(frame.caption_font_size_pt) / 72.0
+                            * f64::from(paper.dpi_y)
+                            * placement.scale)
+                            .round() as i32;
+                        let top_pad = ((cap_h_px - font_px) / 2).max(0);
+                        let cap_data = TextLayerData {
+                            content: frame.caption.trim().to_owned(),
+                            font_family: frame.caption_font_family.clone(),
+                            font_style: "Regular".to_owned(),
+                            font_size_pt: frame.caption_font_size_pt,
+                            bold: false,
+                            italic: false,
+                            color: frame.caption_color,
+                            alignment: frame.caption_align,
+                        };
+                        unsafe {
+                            draw_gdi_text_layer(
+                                hdc,
+                                map_x(cx),
+                                map_y(cy) + top_pad,
+                                map_w(cw),
+                                &cap_data,
+                                paper.dpi_y,
+                                placement.scale,
                             );
                         }
                     }
@@ -1627,6 +1713,7 @@ mod tests {
             rotation_quarter: 0,
             flip_h: false,
             flip_v: false,
+            polaroid: None,
         });
 
         let mut opts = PrintJobOptions::for_document(&doc, "Uji".to_owned());

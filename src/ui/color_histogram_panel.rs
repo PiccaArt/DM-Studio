@@ -13,7 +13,8 @@ use eframe::egui::{
 use egui_phosphor::regular as icons;
 
 use crate::core::color::{
-    ImageHistogram, apply_color_adjustments_rgba, compute_histogram_rgba, hsv_to_rgb, rgb_to_hex,
+    ColorCacheKey, ImageHistogram, apply_color_adjustments_rgba_sized, compute_histogram_rgba,
+    hsv_to_rgb, rgb_to_hex,
 };
 use crate::core::document::{Document, Layer, LayerId};
 use crate::core::i18n::tr;
@@ -87,7 +88,7 @@ impl HistogramSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HistogramCacheKey {
     source: HistogramSource,
-    entries: Vec<(ImageAssetId, (i32, i32, i32))>,
+    entries: Vec<(ImageAssetId, ColorCacheKey)>,
 }
 
 /// Aksi keluar dari panel **Color & Histogram** ke `DmStudioApp`.
@@ -650,7 +651,12 @@ impl ColorHistogramPanelState {
                 let hist = if eff_color.is_neutral() {
                     compute_histogram_rgba(&preview.rgba)
                 } else {
-                    let adjusted = apply_color_adjustments_rgba(&preview.rgba, eff_color);
+                    let adjusted = apply_color_adjustments_rgba_sized(
+                        &preview.rgba,
+                        preview.width,
+                        preview.height,
+                        eff_color,
+                    );
                     compute_histogram_rgba(&adjusted)
                 };
                 combined.merge_from(&hist);

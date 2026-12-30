@@ -660,6 +660,17 @@ pub fn build_search_catalog(ctx: SearchContext) -> Vec<SearchEntry> {
             event: PanelEvent::OpenPlaceholderDialog,
         },
         SearchEntry {
+            title: tr("menu.object.add_polaroid"),
+            category: cat_tools.clone(),
+            aliases: "polaroid instax mini square wide 2r bingkai frame caption cetak",
+            icon: icons::FRAME_CORNERS,
+            tint: p.text_primary,
+            shortcut: Some(ShortcutAction::AddPolaroid.label()),
+            enabled: ctx.has_doc,
+            requires_doc: true,
+            event: PanelEvent::OpenPolaroidAddDialog,
+        },
+        SearchEntry {
             title: tr("menu.tools.color_picker"),
             category: cat_tools.clone(),
             aliases: "color picker pilih warna spectrum harmonies variations palettes rgb hsv cmyk hex",

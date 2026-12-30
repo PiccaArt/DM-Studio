@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::color::ColorAdjustments;
 use crate::core::crop::CropRect;
 use crate::core::image_asset::{ImageAsset, ImageAssetId};
+use crate::core::polaroid::PolaroidFrame;
 use crate::core::text::TextLayerData;
 use crate::core::units::{DEFAULT_DPI, MAX_DPI, MIN_DPI, mm_to_px_rounded};
 
@@ -680,6 +681,9 @@ pub struct Layer {
     /// Balik vertikal non-destruktif (cermin atas ↔ bawah).
     #[serde(default)]
     pub flip_v: bool,
+    /// Bingkai Polaroid non-destruktif opsional (berlaku untuk Placeholder maupun layer foto).
+    #[serde(default)]
+    pub polaroid: Option<PolaroidFrame>,
 }
 
 impl Layer {
@@ -730,6 +734,24 @@ impl Layer {
             && x_mm <= self.x_mm + self.width_mm
             && y_mm >= self.y_mm
             && y_mm <= self.y_mm + self.height_mm
+    }
+
+    /// Persegi area foto efektif `(x_mm, y_mm, width_mm, height_mm)`:
+    /// jika layer memiliki bingkai Polaroid, mengembalikan jendela foto bagian dalam;
+    /// selain itu mengembalikan batas penuh layer.
+    #[must_use]
+    pub fn effective_photo_rect_mm(&self) -> (f64, f64, f64, f64) {
+        if let Some(frame) = &self.polaroid {
+            frame.photo_window_mm(
+                self.x_mm,
+                self.y_mm,
+                self.width_mm,
+                self.height_mm,
+                self.rotation_quarter,
+            )
+        } else {
+            (self.x_mm, self.y_mm, self.width_mm, self.height_mm)
+        }
     }
 
     /// Rasio aspek (`lebar / tinggi`) saat ini.
@@ -1347,6 +1369,7 @@ mod tests {
                     rotation_quarter: 0,
                     flip_h: false,
                     flip_v: false,
+                    polaroid: None,
                 };
                 doc.layers.push(layer);
                 id

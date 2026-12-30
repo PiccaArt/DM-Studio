@@ -17,7 +17,7 @@ use egui_phosphor::regular as icons;
 use crate::core::clipboard::{
     ClipboardImageContent, clipboard_sequence_number, read_clipboard_images,
 };
-use crate::core::color::{ColorAdjustments, apply_color_adjustments_rgba};
+use crate::core::color::{ColorAdjustments, apply_color_adjustments_rgba_sized};
 use crate::core::command::{CommandManager, DocumentCommand};
 use crate::core::crop::compute_reset_crop_rect_mm;
 use crate::core::document::{CutMarksStyle, Document, Layer, LayerId, LayerSelectMode};
@@ -37,6 +37,7 @@ use crate::core::recent::{RecentStore, ThemeMode};
 use crate::core::text::{TextLayerData, estimate_text_box_mm};
 use crate::core::units::{current_display_unit, set_display_unit};
 use crate::ui::about_dialog::AboutDialog;
+use crate::ui::asset_editor_view::{AssetEditorResult, AssetEditorTab, AssetEditorView};
 use crate::ui::auto_layout_dialog::{AutoLayoutDialog, AutoLayoutDialogResult};
 use crate::ui::canvas::{
     CanvasEvent, CanvasView, ColorSessionState, ContextMenuAction, CropSessionState,
@@ -57,6 +58,7 @@ use crate::ui::panels::{
 };
 use crate::ui::photo_assets_panel::{PhotoAssetsEvent, PhotoAssetsPanel};
 use crate::ui::placeholder_dialog::{PlaceholderDialog, PlaceholderDialogResult};
+use crate::ui::polaroid_dialog::{PolaroidColorPickTarget, PolaroidDialog, PolaroidDialogResult};
 use crate::ui::print_preview_dialog::{PrintPreviewDialog, PrintPreviewResult};
 use crate::ui::search_palette::{GlobalSearchBox, SearchContext};
 use crate::ui::shortcuts::{ShortcutAction, ShortcutTracker, is_space_pan_held};
@@ -248,11 +250,17 @@ impl DocumentTab {
         let mut needed: HashSet<TextureCacheKey> = HashSet::new();
         let neutral_key = ColorAdjustments::neutral().cache_key();
 
-        for &asset_id in self.document.assets.keys() {
+        let mut needed_adjustments: Vec<(TextureCacheKey, ColorAdjustments)> = Vec::new();
+        for (&asset_id, asset) in &self.document.assets {
             needed.insert((asset_id, neutral_key));
+            if !asset.default_color.is_neutral() {
+                let key = (asset_id, asset.default_color.cache_key());
+                if needed.insert(key) || !self.textures.contains_key(&key) {
+                    needed_adjustments.push((key, asset.default_color));
+                }
+            }
         }
 
-        let mut needed_adjustments: Vec<(TextureCacheKey, ColorAdjustments)> = Vec::new();
         for layer in &self.document.layers {
             if let Some(asset_id) = layer.image_asset_id() {
                 let eff_color = effective_layer_color(layer, self.color_session.as_ref());
@@ -288,17 +296,23 @@ impl DocumentTab {
             if self.textures.contains_key(&key) || adj.is_neutral() {
                 continue;
             }
-            let (asset_id, (bk, ck, sk)) = key;
+            let (asset_id, color_key) = key;
             if let Some(asset) = self.document.assets.get(&asset_id)
                 && let Some(preview) = &asset.preview
             {
-                let adjusted_rgba = apply_color_adjustments_rgba(preview.rgba.as_slice(), adj);
+                let adjusted_rgba = apply_color_adjustments_rgba_sized(
+                    preview.rgba.as_slice(),
+                    preview.width,
+                    preview.height,
+                    adj,
+                );
                 let color_image = ColorImage::from_rgba_unmultiplied(
                     [preview.width as usize, preview.height as usize],
                     &adjusted_rgba,
                 );
+                let tag = color_key.compact_tag();
                 let handle = ctx.load_texture(
-                    format!("tab_{}_asset_{}_c_{bk}_{ck}_{sk}", self.id, asset_id.0),
+                    format!("tab_{}_asset_{}_c_{tag:x}", self.id, asset_id.0),
                     color_image,
                     TextureOptions::LINEAR,
                 );
@@ -360,10 +374,13 @@ pub struct DmStudioApp {
     new_guide_dialog: NewGuideDialog,
     auto_layout_dialog: AutoLayoutDialog,
     placeholder_dialog: PlaceholderDialog,
+    polaroid_dialog: PolaroidDialog,
+    polaroid_color_target: Option<PolaroidColorPickTarget>,
     color_picker_dialog: ColorPickerDialog,
     color_histogram_panel: ColorHistogramPanelState,
     transform_panel: TransformPanelState,
     photo_assets_panel: PhotoAssetsPanel,
+    asset_editor: AssetEditorView,
     about_dialog: AboutDialog,
     export_pdf_dialog: ExportPdfDialog,
     print_preview_dialog: PrintPreviewDialog,
@@ -451,10 +468,13 @@ impl DmStudioApp {
             new_guide_dialog: NewGuideDialog::default(),
             auto_layout_dialog: AutoLayoutDialog::default(),
             placeholder_dialog: PlaceholderDialog::default(),
+            polaroid_dialog: PolaroidDialog::default(),
+            polaroid_color_target: None,
             color_picker_dialog: ColorPickerDialog::default(),
             color_histogram_panel: ColorHistogramPanelState::default(),
             transform_panel: TransformPanelState::default(),
             photo_assets_panel: PhotoAssetsPanel::default(),
+            asset_editor: AssetEditorView::default(),
             about_dialog: AboutDialog::default(),
             export_pdf_dialog: ExportPdfDialog::default(),
             print_preview_dialog: PrintPreviewDialog::default(),
@@ -748,10 +768,7 @@ impl DmStudioApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .add_sized(
-                                Vec2::new(112.0, theme::DIALOG_BTN_HEIGHT),
-                                egui::Button::new(tr("common.dont_save")),
-                            )
+                            .add(theme::danger_outline_button(tr("common.dont_save")))
                             .clicked()
                         {
                             choice = Some("discard");
@@ -955,6 +972,44 @@ impl DmStudioApp {
         self.placeholder_dialog.open_for(&doc_snapshot);
     }
 
+    fn open_polaroid_add_dialog(&mut self) {
+        let Some(doc_snapshot) = self.active_tab_ref().map(|t| t.document.clone()) else {
+            self.set_info(tr("msg.doc.need_first"));
+            return;
+        };
+        self.cancel_all_editing_modes();
+        self.polaroid_dialog.open_add_slots(&doc_snapshot);
+    }
+
+    fn open_polaroid_edit_selected(&mut self) {
+        let Some(tab) = self.active_tab_ref() else {
+            self.set_info(tr("msg.doc.need_first"));
+            return;
+        };
+        let target_ids: Vec<LayerId> = tab
+            .selected_layers
+            .iter()
+            .copied()
+            .filter(|id| {
+                tab.document
+                    .layer_by_id(*id)
+                    .is_some_and(|l| !l.locked && !l.is_text())
+            })
+            .collect();
+        if target_ids.is_empty() {
+            self.set_info(tr("msg.polaroid.select_first"));
+            return;
+        }
+        let existing = target_ids.iter().rev().find_map(|id| {
+            tab.document
+                .layer_by_id(*id)
+                .and_then(|l| l.polaroid.clone())
+        });
+        self.cancel_all_editing_modes();
+        self.polaroid_dialog
+            .open_edit_selected(target_ids, existing);
+    }
+
     fn open_export_pdf_dialog(&mut self) {
         let Some(doc) = self.active_tab_ref().map(|t| t.document.clone()) else {
             return;
@@ -1041,9 +1096,9 @@ impl DmStudioApp {
         };
         next.enabled = !next.enabled;
         let msg = if next.enabled {
-            format!("Garis potong diaktifkan ({}).", next.style.label())
+            format!("{} ({}).", tr("msg.cut_marks.enabled"), next.style.label())
         } else {
-            "Garis potong disembunyikan.".to_owned()
+            tr("msg.cut_marks.hidden")
         };
         self.execute_command(DocumentCommand::SetCutMarks(next), Some(msg));
     }
@@ -1056,7 +1111,11 @@ impl DmStudioApp {
         next.enabled = true;
         self.execute_command(
             DocumentCommand::SetCutMarks(next),
-            Some(format!("Gaya garis potong diubah ke {}.", style.label())),
+            Some(format!(
+                "{} {}.",
+                tr("msg.cut_marks.style_changed"),
+                style.label()
+            )),
         );
     }
 
@@ -1594,7 +1653,9 @@ impl DmStudioApp {
             tab.canvas.reset_context_bars();
             tab.canvas.restore_saved_camera_smooth();
         }
-        let (x_mm, y_mm, width_mm, height_mm) = cs.computed_result_rect_mm();
+        let (x_mm, y_mm, width_mm, height_mm) = cs
+            .polaroid_card_rect_mm
+            .unwrap_or_else(|| cs.computed_result_rect_mm());
         let preset_name = cs.active_label();
         self.execute_command(
             DocumentCommand::ApplyLayerCrop {
@@ -1647,15 +1708,19 @@ impl DmStudioApp {
                 (a.original_width_px, a.original_height_px)
             });
 
-        let (x_mm, y_mm, width_mm, height_mm) = compute_reset_crop_rect_mm(
-            layer.x_mm,
-            layer.y_mm,
-            layer.width_mm,
-            layer.height_mm,
-            layer.crop,
-            orig_w,
-            orig_h,
-        );
+        let (x_mm, y_mm, width_mm, height_mm) = if layer.polaroid.is_some() {
+            (layer.x_mm, layer.y_mm, layer.width_mm, layer.height_mm)
+        } else {
+            compute_reset_crop_rect_mm(
+                layer.x_mm,
+                layer.y_mm,
+                layer.width_mm,
+                layer.height_mm,
+                layer.crop,
+                orig_w,
+                orig_h,
+            )
+        };
 
         let was_cropping = tab.crop_session.take().is_some();
         tab.canvas.cancel_active_drag();
@@ -2001,8 +2066,11 @@ impl DmStudioApp {
             match print_done.result {
                 Ok(()) => {
                     self.set_info(format!(
-                        "Berhasil mengirim {} lembar ke printer \"{}\".",
-                        print_done.copies, print_done.printer_name
+                        "{} {} {} \"{}\".",
+                        tr("msg.print.sent_pre"),
+                        print_done.copies,
+                        tr("msg.print.sent_post"),
+                        print_done.printer_name
                     ));
                 }
                 Err(err) => {
@@ -2021,12 +2089,11 @@ impl DmStudioApp {
                         continue;
                     }
                     if export_done.is_print_flow {
-                        self.set_info(
-                            "PDF siap cetak dibuka di penampil Windows — pilih skala 100% / Actual Size saat mencetak.",
-                        );
+                        self.set_info(tr("msg.pdf.print_ready"));
                     } else {
                         self.set_info(format!(
-                            "PDF berhasil diekspor: {}",
+                            "{} {}",
+                            tr("msg.pdf.exported"),
                             export_done.output_path.display()
                         ));
                     }
@@ -2058,11 +2125,13 @@ impl DmStudioApp {
 
                 if target.register_assets_only {
                     let info_msg = if batch.errors.is_empty() {
-                        format!("{loaded_count} foto masuk ke Panel Foto & Aset.")
+                        format!("{loaded_count} {}", tr("msg.assets.imported"))
                     } else {
                         format!(
-                            "{loaded_count} foto masuk ke Panel Foto & Aset, {} file bukan format foto yang didukung.",
-                            batch.errors.len()
+                            "{loaded_count} {} ({} {})",
+                            tr("msg.assets.imported"),
+                            batch.errors.len(),
+                            tr("msg.assets.imported_unsupported")
                         )
                     };
                     self.execute_command_on_tab(
@@ -2088,7 +2157,7 @@ impl DmStudioApp {
                                 placeholder_id: first_slot_id,
                                 item: first_item,
                             },
-                            Some(format!("Foto \"{name}\" masuk pas ke slot Placeholder.")),
+                            Some(format!("\"{name}\" {}", tr("msg.placeholder.filled_named"))),
                         );
                         filled_count += 1;
                     }
@@ -2126,28 +2195,34 @@ impl DmStudioApp {
                                 anchor_center_mm: batch.anchor_center_mm,
                             },
                             Some(format!(
-                                "{filled_count} slot Placeholder terisi, {extra} foto tambahan ditambahkan sebagai layer baru."
+                                "{filled_count} {}, {extra} {}",
+                                tr("msg.placeholder.filled_extra_pre"),
+                                tr("msg.placeholder.filled_extra_post")
                             )),
                         );
                     } else if filled_count > 1 {
                         self.set_info(format!(
-                            "{filled_count} slot Placeholder berhasil diisi otomatis."
+                            "{filled_count} {}",
+                            tr("msg.placeholder.filled_multi")
                         ));
                     }
                 } else {
                     let info_msg = if batch.errors.is_empty() {
                         if loaded_count == 1 {
                             format!(
-                                "Layer \"{}\" ditambahkan ke kanvas.",
-                                batch.items[0].suggested_name
+                                "\"{}\" {}",
+                                batch.items[0].suggested_name,
+                                tr("msg.layer.added_one")
                             )
                         } else {
-                            format!("{loaded_count} foto ditambahkan sebagai layer baru.")
+                            format!("{loaded_count} {}", tr("msg.layer.added_many"))
                         }
                     } else {
                         format!(
-                            "{loaded_count} foto ditambahkan, {} file gagal dibaca.",
-                            batch.errors.len()
+                            "{loaded_count} {} ({} {})",
+                            tr("msg.layer.added_many"),
+                            batch.errors.len(),
+                            tr("msg.layer.added_partial")
                         )
                     };
 
@@ -2324,6 +2399,7 @@ impl DmStudioApp {
             ShortcutAction::FlipVertical => self.flip_selected_layers(false),
             ShortcutAction::AutoLayout => self.open_auto_layout_dialog(),
             ShortcutAction::AddPlaceholder => self.open_placeholder_dialog(),
+            ShortcutAction::AddPolaroid => self.open_polaroid_add_dialog(),
             ShortcutAction::ToggleCutMarks => self.toggle_cut_marks(),
             ShortcutAction::DeleteLayer => {
                 if let Some(guide_id) = self.active_tab_ref().and_then(|t| {
@@ -2567,6 +2643,8 @@ impl DmStudioApp {
             PanelEvent::SwitchToTab(idx) => self.switch_to_tab(idx),
             PanelEvent::OpenAutoLayoutDialog => self.open_auto_layout_dialog(),
             PanelEvent::OpenPlaceholderDialog => self.open_placeholder_dialog(),
+            PanelEvent::OpenPolaroidAddDialog => self.open_polaroid_add_dialog(),
+            PanelEvent::OpenPolaroidEditSelected => self.open_polaroid_edit_selected(),
             PanelEvent::FillPlaceholderFromFile(id) => self.open_fill_placeholder_dialog(id, ctx),
             PanelEvent::ClearLayerToPlaceholder(id) => {
                 let label = self
@@ -2579,7 +2657,7 @@ impl DmStudioApp {
                         layer_id: id,
                         preset_label: label,
                     },
-                    Some("Layer dikosongkan kembali menjadi slot Placeholder.".to_owned()),
+                    Some(tr("msg.placeholder.cleared")),
                 );
             }
             PanelEvent::OpenExportPdfDialog => self.open_export_pdf_dialog(),
@@ -2930,7 +3008,6 @@ impl DmStudioApp {
             ToolbarEvent::FlipVertical => self.flip_selected_layers(false),
             ToolbarEvent::CenterOnPaper => self.center_selected_on_paper(),
             ToolbarEvent::Align(align) => self.align_selected_layers(align),
-            ToolbarEvent::ImportPhotos => self.open_import_photo_dialog(ctx),
             ToolbarEvent::PasteFromClipboard => self.trigger_paste(ctx),
             ToolbarEvent::OpenPlaceholderDialog => self.open_placeholder_dialog(),
             ToolbarEvent::ToggleCutMarks => self.toggle_cut_marks(),
@@ -3028,6 +3105,26 @@ impl DmStudioApp {
                     Some(tr("msg.assets.removed")),
                 );
             }
+            PhotoAssetsEvent::OpenAssetCrop { asset_id } => {
+                self.cancel_all_editing_modes();
+                if let Some(asset) = self
+                    .active_tab_ref()
+                    .and_then(|t| t.document.assets.get(&asset_id))
+                    .cloned()
+                {
+                    self.asset_editor.open(&asset, AssetEditorTab::Crop);
+                }
+            }
+            PhotoAssetsEvent::OpenAssetColor { asset_id } => {
+                self.cancel_all_editing_modes();
+                if let Some(asset) = self
+                    .active_tab_ref()
+                    .and_then(|t| t.document.assets.get(&asset_id))
+                    .cloned()
+                {
+                    self.asset_editor.open(&asset, AssetEditorTab::Color);
+                }
+            }
             PhotoAssetsEvent::SelectAsset { asset_id } => {
                 if let Some(tab) = self.active_tab_mut() {
                     let matching_layers: Vec<LayerId> = tab
@@ -3068,7 +3165,7 @@ impl DmStudioApp {
                             asset_id,
                             asset_rotation_quarter: rotation_quarter,
                         },
-                        Some("Foto masuk pas ke slot Placeholder.".to_owned()),
+                        Some(tr("msg.placeholder.filled_one")),
                     );
                     self.active_tool = Tool::Move;
                     return;
@@ -3088,7 +3185,7 @@ impl DmStudioApp {
                             asset_id,
                             asset_rotation_quarter: rotation_quarter,
                         },
-                        Some("Foto pada slot berhasil diganti.".to_owned()),
+                        Some(tr("msg.placeholder.replaced")),
                     );
                     self.active_tool = Tool::Move;
                     return;
@@ -3102,7 +3199,7 @@ impl DmStudioApp {
                         asset_rotation_quarter: rotation_quarter,
                         anchor_center_mm: Some((mx, my)),
                     },
-                    Some("Foto ditambahkan ke kanvas.".to_owned()),
+                    Some(tr("msg.layer.added_photo")),
                 );
                 self.active_tool = Tool::Move;
             }
@@ -3184,10 +3281,12 @@ impl DmStudioApp {
                     self.cancel_all_editing_modes();
                     let msg = if copies > 0 {
                         Some(format!(
-                            "Transformations diterapkan (+{copies} salinan baru)."
+                            "{} (+{copies} {}).",
+                            tr("msg.transform.applied"),
+                            tr("msg.transform.applied_copies")
                         ))
                     } else {
-                        Some("Transformations diterapkan.".to_owned())
+                        Some(tr("msg.transform.applied"))
                     };
                     self.execute_command(
                         DocumentCommand::ApplyTransformations {
@@ -3270,10 +3369,12 @@ impl DmStudioApp {
                 let count = placements.len();
                 let msg = if overflow_count > 0 {
                     format!(
-                        "{count} layer disusun rapi; {overflow_count} layer tidak muat di kertas."
+                        "{count} {}; {overflow_count} {}",
+                        tr("msg.al.shelf_overflow_mid"),
+                        tr("msg.al.shelf_overflow_post")
                     )
                 } else {
-                    format!("{count} layer berhasil disusun otomatis.")
+                    format!("{count} {}", tr("msg.al.shelf_ok"))
                 };
                 self.execute_command(
                     DocumentCommand::ApplyShelfAutoLayout { placements },
@@ -3292,9 +3393,7 @@ impl DmStudioApp {
                         source_layer_id,
                         positions_mm,
                     },
-                    Some(format!(
-                        "Foto diperbanyak dan disusun rapi menjadi {count} buah di kertas."
-                    )),
+                    Some(format!("{count} {}", tr("msg.al.grid_done"))),
                 );
                 self.sync_cut_marks_enabled(enable_cut_marks);
             }
@@ -3309,9 +3408,7 @@ impl DmStudioApp {
                         source_layer_id,
                         new_positions_mm,
                     },
-                    Some(format!(
-                        "{count} foto duplikat ditambahkan rapi di area kosong tanpa menumpuk."
-                    )),
+                    Some(format!("{count} {}", tr("msg.al.append_done"))),
                 );
                 self.sync_cut_marks_enabled(enable_cut_marks);
             }
@@ -3341,84 +3438,77 @@ impl DmStudioApp {
             .iter()
             .rposition(|&pid| !self.workspace.state(pid).collapsed);
 
+        let col_w = ui.available_width().max(40.0);
         for (idx, panel_id) in docked_list.into_iter().enumerate() {
             let collapsed = self.workspace.state(panel_id).collapsed;
             let is_last_expanded = last_expanded_idx == Some(idx);
             let title_override = self.panel_dynamic_title(panel_id);
             let panel_origin = ui.cursor().min;
 
-            let mut header_action = PanelHeaderAction::None;
-            let col_w = ui.available_width().max(40.0);
-            let inner_card_w = (col_w - 2.0).max(38.0);
-            egui::Frame::NONE
-                .fill(theme::bg_card())
-                .stroke(Stroke::new(1.0, theme::border_subtle()))
-                .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-                .show(ui, |ui| {
-                    ui.set_width(inner_card_w);
-                    ui.set_max_width(inner_card_w);
-                    header_action = show_panel_header(
-                        ui,
-                        panel_id,
-                        title_override.as_deref(),
-                        false,
-                        collapsed,
-                        toolbox_only && panel_id == PanelId::Toolbox,
-                        panel_origin,
-                        &mut self.workspace,
-                    );
-
-                    if !collapsed {
-                        // Hitung sisa tinggi TEPAT terhadap batas bawah kolom agar kartu dan
-                        // garis pemisah resize panel tidak pernah meluber melewati footer/status bar.
-                        let remaining_h = (column_bottom - ui.cursor().min.y).max(0.0);
-                        let below_collapsed_reserve =
-                            (total_panels.saturating_sub(idx + 1)) as f32 * 38.0;
-                        let target_body_h = if total_panels == 1 || is_last_expanded {
-                            (remaining_h - below_collapsed_reserve - 12.0).max(52.0)
-                        } else {
-                            match panel_id {
-                                PanelId::ColorHistogram => (remaining_h - 14.0).clamp(150.0, 178.0),
-                                PanelId::Transformations => {
-                                    (remaining_h - 14.0).clamp(240.0, 295.0)
-                                }
-                                PanelId::DocumentBox => (remaining_h - 14.0).clamp(80.0, 145.0),
-                                PanelId::Toolbox => (remaining_h - 14.0).clamp(60.0, 135.0),
-                                PanelId::LayerBox => ((remaining_h - 14.0) * 0.55).max(150.0),
-                                PanelId::PhotoAssets => ((remaining_h - 14.0) * 0.55).max(160.0),
-                                PanelId::AutoLayout => (remaining_h - 14.0).clamp(240.0, 320.0),
-                            }
-                        };
-
-                        let pad_x = if toolbox_only { 3 } else { 7 };
-                        let body_w = (inner_card_w - f32::from(pad_x) * 2.0).max(32.0);
-                        egui::Frame::NONE
-                            .inner_margin(egui::Margin::symmetric(pad_x, 5))
-                            .show(ui, |ui| {
-                                let (body_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(body_w, target_body_h),
-                                    egui::Sense::hover(),
-                                );
-                                let mut body_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(body_rect)
-                                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
-                                );
-                                body_ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
-                                self.render_panel_body(
-                                    &mut body_ui,
-                                    panel_id,
-                                    temp_pan_active,
-                                    ctx,
-                                );
-                            });
-                    }
-                });
-            self.apply_panel_header_action(panel_id, header_action, workspace_rect);
-
-            if idx + 1 < total_panels {
-                ui.add_space(7.0);
+            if idx > 0 {
+                ui.painter().hline(
+                    ui.min_rect().x_range(),
+                    ui.cursor().min.y,
+                    Stroke::new(1.0, theme::border_subtle()),
+                );
+                ui.add_space(1.0);
             }
+
+            let mut header_action = PanelHeaderAction::None;
+            egui::Frame::NONE.fill(theme::bg_card()).show(ui, |ui| {
+                ui.set_width(col_w);
+                ui.set_max_width(col_w);
+                header_action = show_panel_header(
+                    ui,
+                    panel_id,
+                    title_override.as_deref(),
+                    false,
+                    collapsed,
+                    toolbox_only && panel_id == PanelId::Toolbox,
+                    panel_origin,
+                    &mut self.workspace,
+                );
+
+                if !collapsed {
+                    // Hitung sisa tinggi TEPAT terhadap batas bawah kolom agar isi panel dan
+                    // garis pemisah resize tidak pernah meluber melewati footer/status bar.
+                    let remaining_h = (column_bottom - ui.cursor().min.y).max(0.0);
+                    let below_collapsed_reserve =
+                        (total_panels.saturating_sub(idx + 1)) as f32 * 30.0;
+                    let target_body_h = if total_panels == 1 || is_last_expanded {
+                        (remaining_h - below_collapsed_reserve - 8.0).max(52.0)
+                    } else {
+                        match panel_id {
+                            PanelId::ColorHistogram => (remaining_h - 10.0).clamp(150.0, 178.0),
+                            PanelId::Transformations => (remaining_h - 10.0).clamp(240.0, 295.0),
+                            PanelId::DocumentBox => (remaining_h - 10.0).clamp(80.0, 145.0),
+                            PanelId::Toolbox => (remaining_h - 10.0).clamp(60.0, 135.0),
+                            PanelId::LayerBox => ((remaining_h - 10.0) * 0.55).max(150.0),
+                            PanelId::PhotoAssets => ((remaining_h - 10.0) * 0.55).max(160.0),
+                            PanelId::AutoLayout => (remaining_h - 10.0).clamp(240.0, 320.0),
+                        }
+                    };
+
+                    let pad_x = if toolbox_only { 3 } else { 7 };
+                    let body_w = (col_w - f32::from(pad_x) * 2.0).max(32.0);
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(pad_x, 4))
+                        .show(ui, |ui| {
+                            let (body_rect, _) = ui.allocate_exact_size(
+                                Vec2::new(body_w, target_body_h),
+                                egui::Sense::hover(),
+                            );
+                            let mut body_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(body_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                            );
+                            body_ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+                            self.render_panel_body(&mut body_ui, panel_id, temp_pan_active, ctx);
+                        });
+                }
+            });
+            self.apply_panel_header_action(panel_id, header_action, workspace_rect);
         }
     }
 
@@ -3629,6 +3719,7 @@ impl eframe::App for DmStudioApp {
             self.last_active_tab_id = current_tab_id;
             self.transform_panel.reset_values();
             self.photo_assets_panel.cancel_drag();
+            self.asset_editor.close();
         }
 
         // Cegat penutupan jendela (tombol X) jika masih ada tab yang belum disimpan
@@ -3646,10 +3737,12 @@ impl eframe::App for DmStudioApp {
             || self.new_guide_dialog.open
             || self.auto_layout_dialog.open
             || self.placeholder_dialog.open
+            || self.polaroid_dialog.open
             || self.color_picker_dialog.open
             || self.about_dialog.open
             || self.export_pdf_dialog.open
             || self.print_preview_dialog.is_open()
+            || self.asset_editor.is_open()
             || self.pending_close.is_some();
         let files_being_dragged = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
@@ -3757,42 +3850,38 @@ impl eframe::App for DmStudioApp {
             });
         self.handle_tab_bar_event(tab_bar_event, &ctx);
 
-        // 3) Bar Opsi Alat Modular (Smart Hybrid: tampil stabil saat di kanvas, sembunyi saat Welcome/kosong/Print Preview)
+        // 3) Bar Opsi Alat Modular (Smart Hybrid: tampil stabil saat di kanvas, sembunyi saat Welcome/kosong/Print Preview/Asset Editor)
         let full_print_preview =
             self.print_preview_dialog.is_full_preview() && !self.tabs.is_empty();
-        let show_options_bar = !self.show_welcome && !self.tabs.is_empty() && !full_print_preview;
+        let full_asset_editor = self.asset_editor.is_open() && !self.tabs.is_empty();
+        let full_docked_mode = full_print_preview || full_asset_editor;
+        let show_options_bar = !self.show_welcome && !self.tabs.is_empty() && !full_docked_mode;
         let mut options_event = PanelEvent::None;
         if show_options_bar {
             egui::Panel::top("tool_options_bar")
-                .exact_size(38.0)
+                .exact_size(32.0)
                 .frame(
                     egui::Frame::side_top_panel(ui.style())
-                        .fill(theme::bg_canvas())
-                        .inner_margin(egui::Margin::symmetric(8, 3)),
-                )
-                .show(ui, |ui| {
-                    egui::Frame::NONE
                         .fill(theme::bg_card())
                         .stroke(Stroke::new(1.0, theme::border_subtle()))
-                        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-                        .inner_margin(egui::Margin::symmetric(10, 3))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                                options_event = show_tool_options_bar(
-                                    ui,
-                                    &tab.document,
-                                    &tab.canvas,
-                                    self.active_tool,
-                                    &tab.selected_layers,
-                                    &mut tab.free_transform,
-                                    &mut tab.crop_session,
-                                    &mut tab.color_session,
-                                    &mut tab.text_session,
-                                    &mut self.default_text_style,
-                                );
-                            }
-                        });
+                        .inner_margin(egui::Margin::symmetric(10, 3)),
+                )
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        options_event = show_tool_options_bar(
+                            ui,
+                            &tab.document,
+                            &tab.canvas,
+                            self.active_tool,
+                            &tab.selected_layers,
+                            &mut tab.free_transform,
+                            &mut tab.crop_session,
+                            &mut tab.color_session,
+                            &mut tab.text_session,
+                            &mut self.default_text_style,
+                        );
+                    }
                 });
             self.handle_panel_event(options_event, &ctx);
         }
@@ -3844,19 +3933,15 @@ impl eframe::App for DmStudioApp {
             ),
         );
 
-        // 5) Sisi Dock Kiri (Obsidian shell dengan kartu membulat seperti referensi)
+        // 5) Sisi Dock Kiri (menempel rapat ala aplikasi desktop native)
         let left_panels = self.workspace.docked_panels(DockSide::Left);
-        if !full_print_preview && !left_panels.is_empty() {
+        if !full_docked_mode && !left_panels.is_empty() {
             let toolbox_only = self.workspace.is_toolbox_only_side(DockSide::Left);
             let mut left_panel = egui::Panel::left("dock_left_panel").frame(
                 egui::Frame::side_top_panel(ui.style())
-                    .fill(theme::bg_canvas())
-                    .inner_margin(egui::Margin {
-                        left: 8,
-                        right: 4,
-                        top: 4,
-                        bottom: 6,
-                    }),
+                    .fill(theme::bg_card())
+                    .stroke(Stroke::new(1.0, theme::border_subtle()))
+                    .inner_margin(egui::Margin::ZERO),
             );
             if toolbox_only {
                 left_panel = left_panel
@@ -3883,7 +3968,7 @@ impl eframe::App for DmStudioApp {
         // 6) Sisi Kanan (Pro Docker Rail + Panel Kanan):
         // Otomatis tersembunyi saat awal buka / di Welcome Screen / belum ada kanvas,
         // dan langsung muncul kembali sesuai tata letak tersimpan pengguna saat kanvas aktif!
-        let canvas_active = !self.show_welcome && !self.tabs.is_empty() && !full_print_preview;
+        let canvas_active = !self.show_welcome && !self.tabs.is_empty() && !full_docked_mode;
         // Aturan baku: setiap kali panel Transformations ditutup (×), dilipat (»), pindah ke docker lain
         // di rail kanan (misal klik Color), atau keluar ke Welcome Screen -> langsung reset nilai ke 0 & Center!
         let tr_state = self.workspace.state(PanelId::Transformations);
@@ -3907,19 +3992,15 @@ impl eframe::App for DmStudioApp {
                     show_right_docker_rail(ui, &mut self.workspace);
                 });
 
-            // 6b) Sisi Dock Kanan (hanya tampil jika ada minimal 1 docker kanan yang dibentangkan)
+            // 6b) Sisi Dock Kanan (menempel rapat ala aplikasi desktop native)
             let right_panels = self.workspace.expanded_docked_panels(DockSide::Right);
             if !right_panels.is_empty() {
                 let toolbox_only = right_panels.len() == 1 && right_panels[0] == PanelId::Toolbox;
                 let mut right_panel = egui::Panel::right("dock_right_panel").frame(
                     egui::Frame::side_top_panel(ui.style())
-                        .fill(theme::bg_canvas())
-                        .inner_margin(egui::Margin {
-                            left: 4,
-                            right: 6,
-                            top: 4,
-                            bottom: 6,
-                        }),
+                        .fill(theme::bg_card())
+                        .stroke(Stroke::new(1.0, theme::border_subtle()))
+                        .inner_margin(egui::Margin::ZERO),
                 );
                 if toolbox_only {
                     right_panel = right_panel
@@ -3949,6 +4030,7 @@ impl eframe::App for DmStudioApp {
         let mut welcome_event = WelcomeEvent::None;
         let mut strip_tab_event = TabBarEvent::None;
         let mut docked_print_result = PrintPreviewResult::None;
+        let mut asset_editor_result = AssetEditorResult::None;
         let has_open_tabs = !self.tabs.is_empty();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -3965,6 +4047,14 @@ impl eframe::App for DmStudioApp {
                             self.printer.is_printing(),
                             self.printer.is_props_dialog_open(),
                         );
+                    }
+                    return;
+                }
+
+                // Mode Editor Aset Foto Layar Penuh Menempel (Crop & Warna dari Panel Foto & Aset)
+                if full_asset_editor {
+                    if let Some(tab) = self.tabs.get(self.active_tab) {
+                        asset_editor_result = self.asset_editor.show(ui, &tab.document);
                     }
                     return;
                 }
@@ -4180,10 +4270,12 @@ impl eframe::App for DmStudioApp {
                             layer_id: id,
                             preset_label: label,
                         },
-                        Some("Layer dikosongkan kembali menjadi slot Placeholder.".to_owned()),
+                        Some(tr("msg.placeholder.cleared")),
                     );
                 }
                 ContextMenuAction::OpenPlaceholderDialog => self.open_placeholder_dialog(),
+                ContextMenuAction::OpenPolaroidAddDialog => self.open_polaroid_add_dialog(),
+                ContextMenuAction::EditPolaroidSelected => self.open_polaroid_edit_selected(),
                 ContextMenuAction::CenterOnPaper(id) => {
                     self.handle_panel_event(PanelEvent::CenterLayerOnPaper(id), &ctx);
                 }
@@ -4252,8 +4344,37 @@ impl eframe::App for DmStudioApp {
                 }
                 self.execute_command(
                     DocumentCommand::RemoveGuide { guide_id },
-                    Some("Guideline dihapus.".to_owned()),
+                    Some(tr("msg.guide.removed")),
                 );
+            }
+        }
+
+        // 7a) Terapkan hasil dari Editor Aset Foto menempel (Crop & Warna + Override opsional)
+        match asset_editor_result {
+            AssetEditorResult::None | AssetEditorResult::Cancelled => {}
+            AssetEditorResult::Applied {
+                asset_id,
+                crop,
+                color,
+                apply_to_canvas,
+            } => {
+                let msg = if apply_to_canvas {
+                    tr("msg.assets.updated_all")
+                } else {
+                    tr("msg.assets.updated_panel")
+                };
+                self.execute_command(
+                    DocumentCommand::UpdateAssetDefaults {
+                        asset_id,
+                        crop,
+                        color,
+                        apply_to_canvas,
+                    },
+                    Some(msg),
+                );
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.sync_textures(&ctx);
+                }
             }
         }
 
@@ -4366,12 +4487,11 @@ impl eframe::App for DmStudioApp {
         {
             let count = positions_mm.len();
             let msg = if count == 1 {
-                format!(
-                    "Slot Placeholder \"{preset_label}\" ditambahkan. Seret foto ke atas bingkai untuk mengisinya."
-                )
+                format!("\"{preset_label}\" {}", tr("msg.placeholder.added_one"))
             } else {
                 format!(
-                    "{count} slot Placeholder \"{preset_label}\" ditambahkan. Seret foto ke slot mana saja."
+                    "{count} \"{preset_label}\" {}",
+                    tr("msg.placeholder.added_many")
                 )
             };
             self.execute_command(
@@ -4384,6 +4504,62 @@ impl eframe::App for DmStudioApp {
                 Some(msg),
             );
             self.active_tool = Tool::Move;
+        }
+
+        // 9c) Dialog Modal Bingkai Cetak Polaroid (Tambah Slot / Edit Layer Terpilih)
+        let polaroid_result = if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.polaroid_dialog.show(&ctx, &tab.document)
+        } else {
+            PolaroidDialogResult::None
+        };
+        match polaroid_result {
+            PolaroidDialogResult::None | PolaroidDialogResult::Cancelled => {}
+            PolaroidDialogResult::AddSlots {
+                preset_label,
+                width_mm,
+                height_mm,
+                positions_mm,
+                frame,
+            } => {
+                let count = positions_mm.len();
+                let msg = format!("{count} \"{preset_label}\" {}", tr("msg.polaroid.added"));
+                self.execute_command(
+                    DocumentCommand::AddPolaroidLayers {
+                        preset_label,
+                        width_mm,
+                        height_mm,
+                        positions_mm,
+                        frame,
+                    },
+                    Some(msg),
+                );
+                self.active_tool = Tool::Move;
+            }
+            PolaroidDialogResult::ApplyToSelected { layer_ids, frame } => {
+                self.execute_command(
+                    DocumentCommand::SetLayersPolaroid {
+                        layer_ids,
+                        frame: Some(frame),
+                    },
+                    Some(tr("msg.polaroid.applied")),
+                );
+            }
+            PolaroidDialogResult::RemoveFromSelected { layer_ids } => {
+                self.execute_command(
+                    DocumentCommand::SetLayersPolaroid {
+                        layer_ids,
+                        frame: None,
+                    },
+                    Some(tr("msg.polaroid.removed")),
+                );
+            }
+            PolaroidDialogResult::OpenColorPicker {
+                target,
+                initial_rgba,
+            } => {
+                self.polaroid_color_target = Some(target);
+                self.color_picker_dialog.open_for(initial_rgba);
+            }
         }
 
         // 10) Dialog Modal Ekspor PDF Ukuran Asli
@@ -4467,15 +4643,30 @@ impl eframe::App for DmStudioApp {
         // 12) Dialog Modal Color Picker 4 Mode (Spectrum, Harmonies, Variations, Palettes)
         match self.color_picker_dialog.show(&ctx) {
             ColorPickerResult::None => {}
-            ColorPickerResult::Preview(rgba)
-            | ColorPickerResult::Confirmed(rgba)
-            | ColorPickerResult::Cancelled(rgba) => {
-                self.default_text_style.color = rgba;
-                self.color_histogram_panel.set_foreground(rgba);
-                if let Some(tab) = self.active_tab_mut()
-                    && let Some(ts) = tab.text_session.as_mut()
-                {
-                    ts.data.color = rgba;
+            ColorPickerResult::Preview(rgba) => {
+                if let Some(target) = self.polaroid_color_target {
+                    self.polaroid_dialog.apply_picked_color(target, rgba);
+                } else {
+                    self.default_text_style.color = rgba;
+                    self.color_histogram_panel.set_foreground(rgba);
+                    if let Some(tab) = self.active_tab_mut()
+                        && let Some(ts) = tab.text_session.as_mut()
+                    {
+                        ts.data.color = rgba;
+                    }
+                }
+            }
+            ColorPickerResult::Confirmed(rgba) | ColorPickerResult::Cancelled(rgba) => {
+                if let Some(target) = self.polaroid_color_target.take() {
+                    self.polaroid_dialog.apply_picked_color(target, rgba);
+                } else {
+                    self.default_text_style.color = rgba;
+                    self.color_histogram_panel.set_foreground(rgba);
+                    if let Some(tab) = self.active_tab_mut()
+                        && let Some(ts) = tab.text_session.as_mut()
+                    {
+                        ts.data.color = rgba;
+                    }
                 }
             }
         }
@@ -4500,7 +4691,8 @@ impl eframe::App for DmStudioApp {
                             position_mm,
                         },
                         Some(format!(
-                            "Guideline ditambahkan di {}.",
+                            "{} {}.",
+                            tr("msg.guide.added_at"),
                             current_display_unit().format_value(position_mm)
                         )),
                     );

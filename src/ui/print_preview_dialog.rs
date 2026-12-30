@@ -23,7 +23,10 @@ use crate::core::printer::{
 };
 use crate::core::text::TextAlign;
 use crate::core::units::pt_to_mm;
-use crate::ui::canvas::{TextureCacheKey, draw_transformed_image, lookup_layer_texture};
+use crate::ui::canvas::{
+    TextureCacheKey, draw_polaroid_caption, draw_polaroid_card_chrome, draw_transformed_image,
+    lookup_layer_texture,
+};
 use crate::ui::fonts::text_font_id;
 use crate::ui::shortcuts::{ShortcutAction, detect_modal_action};
 use crate::ui::theme;
@@ -871,17 +874,70 @@ impl PrintPreviewDialog {
 
                         match &layer.kind {
                             LayerKind::Image { asset_id } => {
+                                let img_rect = if let Some(frame) = &layer.polaroid {
+                                    draw_polaroid_card_chrome(
+                                        &sheet_painter,
+                                        rect,
+                                        frame,
+                                        pt_per_mm * placement.scale as f32,
+                                    );
+                                    let (wx, wy, ww, wh) = frame.photo_window_mm(
+                                        layer.x_mm,
+                                        layer.y_mm,
+                                        layer.width_mm,
+                                        layer.height_mm,
+                                        layer.rotation_quarter,
+                                    );
+                                    let wx1 = placement.origin_x_mm + wx * placement.scale;
+                                    let wy1 = placement.origin_y_mm + wy * placement.scale;
+                                    Rect::from_min_max(
+                                        mm_to_screen(wx1, wy1),
+                                        mm_to_screen(
+                                            wx1 + ww * placement.scale,
+                                            wy1 + wh * placement.scale,
+                                        ),
+                                    )
+                                } else {
+                                    rect
+                                };
                                 if let Some(tex) =
                                     lookup_layer_texture(textures, *asset_id, layer.color)
                                 {
                                     draw_transformed_image(
                                         &sheet_painter,
                                         tex.id(),
-                                        rect,
+                                        img_rect,
                                         layer.crop,
                                         layer.rotation_quarter,
                                         layer.flip_h,
                                         layer.flip_v,
+                                    );
+                                }
+                                if let Some(frame) = &layer.polaroid
+                                    && !frame.caption.trim().is_empty()
+                                {
+                                    let (cx, cy, cw, ch) = frame.caption_rect_mm(
+                                        layer.x_mm,
+                                        layer.y_mm,
+                                        layer.width_mm,
+                                        layer.height_mm,
+                                        layer.rotation_quarter,
+                                    );
+                                    let cx1 = placement.origin_x_mm + cx * placement.scale;
+                                    let cy1 = placement.origin_y_mm + cy * placement.scale;
+                                    let cap_rect = Rect::from_min_max(
+                                        mm_to_screen(cx1, cy1),
+                                        mm_to_screen(
+                                            cx1 + cw * placement.scale,
+                                            cy1 + ch * placement.scale,
+                                        ),
+                                    );
+                                    draw_polaroid_caption(
+                                        ui.ctx(),
+                                        &sheet_painter,
+                                        cap_rect,
+                                        frame,
+                                        pt_per_mm * placement.scale as f32,
                                     );
                                 }
                             }
@@ -1794,15 +1850,62 @@ impl PrintPreviewDialog {
 
             match &layer.kind {
                 LayerKind::Image { asset_id } => {
+                    let img_rect = if let Some(frame) = &layer.polaroid {
+                        draw_polaroid_card_chrome(
+                            &sheet_painter,
+                            rect,
+                            frame,
+                            pt_per_mm * placement.scale as f32,
+                        );
+                        let (wx, wy, ww, wh) = frame.photo_window_mm(
+                            layer.x_mm,
+                            layer.y_mm,
+                            layer.width_mm,
+                            layer.height_mm,
+                            layer.rotation_quarter,
+                        );
+                        let wx1 = placement.origin_x_mm + wx * placement.scale;
+                        let wy1 = placement.origin_y_mm + wy * placement.scale;
+                        Rect::from_min_max(
+                            mm_to_screen(wx1, wy1),
+                            mm_to_screen(wx1 + ww * placement.scale, wy1 + wh * placement.scale),
+                        )
+                    } else {
+                        rect
+                    };
                     if let Some(tex) = lookup_layer_texture(textures, *asset_id, layer.color) {
                         draw_transformed_image(
                             &sheet_painter,
                             tex.id(),
-                            rect,
+                            img_rect,
                             layer.crop,
                             layer.rotation_quarter,
                             layer.flip_h,
                             layer.flip_v,
+                        );
+                    }
+                    if let Some(frame) = &layer.polaroid
+                        && !frame.caption.trim().is_empty()
+                    {
+                        let (cx, cy, cw, ch) = frame.caption_rect_mm(
+                            layer.x_mm,
+                            layer.y_mm,
+                            layer.width_mm,
+                            layer.height_mm,
+                            layer.rotation_quarter,
+                        );
+                        let cx1 = placement.origin_x_mm + cx * placement.scale;
+                        let cy1 = placement.origin_y_mm + cy * placement.scale;
+                        let cap_rect = Rect::from_min_max(
+                            mm_to_screen(cx1, cy1),
+                            mm_to_screen(cx1 + cw * placement.scale, cy1 + ch * placement.scale),
+                        );
+                        draw_polaroid_caption(
+                            ui.ctx(),
+                            &sheet_painter,
+                            cap_rect,
+                            frame,
+                            pt_per_mm * placement.scale as f32,
                         );
                     }
                 }

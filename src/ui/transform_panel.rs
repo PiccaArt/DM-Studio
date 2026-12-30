@@ -350,28 +350,29 @@ impl TransformPanelState {
         } else {
             "Masukkan nilai X/Y, skala, cermin, atau ukuran terlebih dahulu".to_owned()
         };
+        let p = theme::palette();
         let apply_btn = ui
             .add_enabled_ui(can_apply, |ui| {
                 ui.add_sized(
                     Vec2::new(avail_w, 26.0),
                     egui::Button::new(RichText::new(apply_label).size(12.0).strong().color(
                         if can_apply {
-                            Color32::WHITE
+                            p.text_primary
                         } else {
-                            theme::text_muted()
+                            p.text_muted
                         },
                     ))
                     .fill(if can_apply {
-                        theme::BTN_CONFIRM_BG
+                        p.bg_control_hover
                     } else {
-                        theme::bg_input()
+                        p.bg_input
                     })
                     .stroke(Stroke::new(
                         1.0,
                         if can_apply {
-                            theme::BTN_CONFIRM_BORDER
+                            p.border_strong
                         } else {
-                            theme::border_subtle()
+                            p.border_subtle
                         },
                     ))
                     .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS)),

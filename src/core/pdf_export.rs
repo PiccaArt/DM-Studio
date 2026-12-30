@@ -19,10 +19,11 @@ use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, LineCap, LineJoin, Stroke};
 use krilla::text::{Font, TextDirection};
 
-use crate::core::color::apply_color_adjustments_rgba;
+use crate::core::color::{ColorCacheKey, apply_color_adjustments_rgba_sized};
 use crate::core::crop::CropRect;
 use crate::core::document::{CutMarksSettings, CutMarksStyle, Document, LayerKind};
 use crate::core::image_asset::{ImageAsset, ImageAssetId, ImageOrigin};
+use crate::core::polaroid::{POLAROID_OUTER_BORDER_MM, POLAROID_OUTER_BORDER_RGBA};
 use crate::core::system_fonts::system_font_catalog;
 use crate::core::text::{TextAlign, TextLayerData};
 use crate::core::units::mm_to_pt;
@@ -186,7 +187,7 @@ pub fn build_document_pdf_bytes(
     type ProcessedImageKey = (
         ImageAssetId,
         (i32, i32, i32, i32),
-        (i32, i32, i32),
+        ColorCacheKey,
         (u8, bool, bool),
     );
     let mut processed_pdf_images: HashMap<ProcessedImageKey, PdfImage> = HashMap::new();
@@ -240,10 +241,101 @@ pub fn build_document_pdf_bytes(
                     built
                 };
 
-                if let Some(size) = Size::from_wh(w_pt, h_pt) {
-                    surface.push_transform(&Transform::from_translate(x_pt, y_pt));
+                // Jika layer memakai bingkai Polaroid: gambar kertas bingkai vektor & tepi tipis
+                let (img_x_pt, img_y_pt, img_w_pt, img_h_pt) = if let Some(frame) = &layer.polaroid
+                {
+                    let mut card_pb = PathBuilder::new();
+                    card_pb.move_to(x_pt, y_pt);
+                    card_pb.line_to(x_pt + w_pt, y_pt);
+                    card_pb.line_to(x_pt + w_pt, y_pt + h_pt);
+                    card_pb.line_to(x_pt, y_pt + h_pt);
+                    card_pb.close();
+                    if let Some(card_path) = card_pb.finish() {
+                        surface.set_fill(Some(Fill {
+                            paint: rgb::Color::new(
+                                frame.frame_color[0],
+                                frame.frame_color[1],
+                                frame.frame_color[2],
+                            )
+                            .into(),
+                            opacity: NormalizedF32::new(f32::from(frame.frame_color[3]) / 255.0)
+                                .unwrap_or(NormalizedF32::ONE),
+                            rule: FillRule::NonZero,
+                        }));
+                        surface.set_stroke(if frame.outer_border {
+                            Some(Stroke {
+                                paint: rgb::Color::new(
+                                    POLAROID_OUTER_BORDER_RGBA[0],
+                                    POLAROID_OUTER_BORDER_RGBA[1],
+                                    POLAROID_OUTER_BORDER_RGBA[2],
+                                )
+                                .into(),
+                                width: mm_to_pt(POLAROID_OUTER_BORDER_MM) as f32,
+                                line_cap: LineCap::Square,
+                                line_join: LineJoin::Miter,
+                                ..Default::default()
+                            })
+                        } else {
+                            None
+                        });
+                        surface.draw_path(&card_path);
+                    }
+
+                    let (wx, wy, ww, wh) = frame.photo_window_mm(
+                        layer.x_mm,
+                        layer.y_mm,
+                        layer.width_mm,
+                        layer.height_mm,
+                        layer.rotation_quarter,
+                    );
+                    (
+                        mm_to_pt(wx) as f32,
+                        mm_to_pt(wy) as f32,
+                        mm_to_pt(ww) as f32,
+                        mm_to_pt(wh) as f32,
+                    )
+                } else {
+                    (x_pt, y_pt, w_pt, h_pt)
+                };
+
+                if let Some(size) = Size::from_wh(img_w_pt, img_h_pt) {
+                    surface.push_transform(&Transform::from_translate(img_x_pt, img_y_pt));
                     surface.draw_image(pdf_img, size);
                     surface.pop();
+                }
+
+                // Gambar teks caption di dagu Polaroid (vektor tajam)
+                if let Some(frame) = &layer.polaroid
+                    && !frame.caption.trim().is_empty()
+                {
+                    let (cx, cy, cw, ch) = frame.caption_rect_mm(
+                        layer.x_mm,
+                        layer.y_mm,
+                        layer.width_mm,
+                        layer.height_mm,
+                        layer.rotation_quarter,
+                    );
+                    let cap_h_pt = mm_to_pt(ch) as f32;
+                    let font_pt = frame.caption_font_size_pt.min((cap_h_pt * 0.65).max(5.0));
+                    let cap_data = TextLayerData {
+                        content: frame.caption.trim().to_owned(),
+                        font_family: frame.caption_font_family.clone(),
+                        font_style: "Regular".to_owned(),
+                        font_size_pt: font_pt,
+                        bold: false,
+                        italic: false,
+                        color: frame.caption_color,
+                        alignment: frame.caption_align,
+                    };
+                    let top_offset = ((cap_h_pt - font_pt * 1.32) * 0.5).max(0.0);
+                    draw_pdf_text_layer(
+                        &mut surface,
+                        mm_to_pt(cx) as f32,
+                        mm_to_pt(cy) as f32 + top_offset,
+                        mm_to_pt(cw) as f32,
+                        &cap_data,
+                        &mut font_cache,
+                    );
                 }
             }
             LayerKind::Text(text_data) => {
@@ -368,7 +460,7 @@ fn build_pdf_image_from_full(
     let final_rgba = if color.is_neutral() {
         raw_rgba
     } else {
-        apply_color_adjustments_rgba(&raw_rgba, color)
+        apply_color_adjustments_rgba_sized(&raw_rgba, w, h, color)
     };
 
     // Cek apakah gambar memiliki transparansi (alpha < 255)

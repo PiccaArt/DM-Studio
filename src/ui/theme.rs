@@ -267,17 +267,10 @@ pub fn icon_disabled() -> Color32 {
     palette().icon_disabled
 }
 
-/// Warna tombol solid Terapkan / OK (Hijau Studio solid & profesional).
-pub const BTN_CONFIRM_BG: Color32 = Color32::from_rgb(32, 146, 86);
-pub const BTN_CONFIRM_BORDER: Color32 = Color32::from_rgb(56, 186, 114);
-/// Warna tombol solid Batal / Tutup (Merah Studio solid & tegas).
-pub const BTN_CANCEL_BG: Color32 = Color32::from_rgb(192, 52, 58);
-pub const BTN_CANCEL_BORDER: Color32 = Color32::from_rgb(226, 82, 88);
-
-/// Radius sudut kartu panel modular.
-pub const CARD_RADIUS: u8 = 8;
-/// Radius sudut tombol dan input yang seragam dan solid.
-pub const CONTROL_RADIUS: u8 = 6;
+/// Radius sudut kartu panel modular & jendela dialog (ringkas ala desktop native).
+pub const CARD_RADIUS: u8 = 4;
+/// Radius sudut tombol dan input yang seragam dan solid (3 px ala desktop native).
+pub const CONTROL_RADIUS: u8 = 3;
 
 /// Tinggi seragam tombol aksi di dalam dialog modal.
 pub const DIALOG_BTN_HEIGHT: f32 = 30.0;
@@ -334,7 +327,7 @@ pub fn apply_studio_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.extreme_bg_color = p.bg_input;
     visuals.faint_bg_color = p.bg_layer_row;
     visuals.window_corner_radius = CornerRadius::same(CARD_RADIUS);
-    visuals.menu_corner_radius = CornerRadius::same(6);
+    visuals.menu_corner_radius = CornerRadius::same(CARD_RADIUS);
     visuals.window_stroke = Stroke::new(1.0, p.border_strong);
     visuals.window_shadow = egui::epaint::Shadow {
         offset: [0, 6],
@@ -452,22 +445,35 @@ pub fn draw_tool_badge(ui: &mut egui::Ui, label: &str) {
         });
 }
 
-/// Tombol solid **Hijau** seragam untuk konfirmasi di dialog (`Terapkan`, `OK`, `Simpan`, `Cetak`, `Ekspor`).
+/// Tombol **Netral Utama** seragam untuk konfirmasi di dialog (`Terapkan`, `OK`, `Simpan`, `Cetak`, `Ekspor`).
+/// Dibedakan halus lewat permukaan sedikit lebih tegas, teks tebal, dan border `border_strong`.
 pub fn confirm_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label.into()).strong().color(Color32::WHITE))
-        .fill(BTN_CONFIRM_BG)
-        .stroke(Stroke::new(1.0, BTN_CONFIRM_BORDER))
+    let p = palette();
+    egui::Button::new(RichText::new(label.into()).strong().color(p.text_primary))
+        .fill(p.bg_control_hover)
+        .stroke(Stroke::new(1.0, p.border_strong))
         .corner_radius(CornerRadius::same(CONTROL_RADIUS))
         .min_size(Vec2::new(108.0, DIALOG_BTN_HEIGHT))
 }
 
-/// Tombol solid **Merah** seragam untuk pembatalan di dialog (`Batal`, `Tutup`).
+/// Tombol **Netral Sekunder** seragam untuk pembatalan di dialog (`Batal`, `Tutup`).
 pub fn cancel_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label.into()).strong().color(Color32::WHITE))
-        .fill(BTN_CANCEL_BG)
-        .stroke(Stroke::new(1.0, BTN_CANCEL_BORDER))
+    let p = palette();
+    egui::Button::new(RichText::new(label.into()).color(p.text_primary))
+        .fill(p.bg_control)
+        .stroke(Stroke::new(1.0, p.border_strong))
         .corner_radius(CornerRadius::same(CONTROL_RADIUS))
         .min_size(Vec2::new(96.0, DIALOG_BTN_HEIGHT))
+}
+
+/// Tombol **Netral Bertepi Merah** khusus aksi destruktif (mis. `Jangan Simpan` di dialog Simpan Perubahan).
+pub fn danger_outline_button(label: impl Into<String>) -> egui::Button<'static> {
+    let p = palette();
+    egui::Button::new(RichText::new(label.into()).color(p.icon_coral))
+        .fill(p.bg_control)
+        .stroke(Stroke::new(1.0, p.icon_coral))
+        .corner_radius(CornerRadius::same(CONTROL_RADIUS))
+        .min_size(Vec2::new(112.0, DIALOG_BTN_HEIGHT))
 }
 
 /// Tombol solid **Netral** seragam untuk bar opsi alat, context bar, dan aksi cepat dialog.
@@ -480,32 +486,29 @@ pub fn bar_button(label: impl Into<String>) -> egui::Button<'static> {
         .min_size(Vec2::new(0.0, BAR_BTN_HEIGHT))
 }
 
-/// Tombol solid **Hijau** ringkas & seragam untuk bar opsi alat dan context bar melayang.
+/// Tombol **Netral Utama** ringkas & seragam untuk bar opsi alat dan context bar melayang.
 pub fn confirm_bar_button(label: impl Into<String>) -> egui::Button<'static> {
+    let p = palette();
     egui::Button::new(
         RichText::new(label.into())
             .size(11.5)
             .strong()
-            .color(Color32::WHITE),
+            .color(p.text_primary),
     )
-    .fill(BTN_CONFIRM_BG)
-    .stroke(Stroke::new(1.0, BTN_CONFIRM_BORDER))
+    .fill(p.bg_control_hover)
+    .stroke(Stroke::new(1.0, p.border_strong))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, BAR_BTN_HEIGHT))
 }
 
-/// Tombol solid **Merah** ringkas & seragam untuk bar opsi alat dan context bar melayang.
+/// Tombol **Netral Sekunder** ringkas & seragam untuk bar opsi alat dan context bar melayang.
 pub fn cancel_bar_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(
-        RichText::new(label.into())
-            .size(11.5)
-            .strong()
-            .color(Color32::WHITE),
-    )
-    .fill(BTN_CANCEL_BG)
-    .stroke(Stroke::new(1.0, BTN_CANCEL_BORDER))
-    .corner_radius(CornerRadius::same(CONTROL_RADIUS))
-    .min_size(Vec2::new(0.0, BAR_BTN_HEIGHT))
+    let p = palette();
+    egui::Button::new(RichText::new(label.into()).size(11.5).color(p.text_primary))
+        .fill(p.bg_control)
+        .stroke(Stroke::new(1.0, p.border_strong))
+        .corner_radius(CornerRadius::same(CONTROL_RADIUS))
+        .min_size(Vec2::new(0.0, BAR_BTN_HEIGHT))
 }
 
 /// Frame cangkang luar + header seragam untuk seluruh jendela dialog melayang (*Two-Tone Shell*):

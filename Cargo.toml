@@ -1,6 +1,6 @@
 [package]
 name = "dm_studio"
-version = "5.0.4"
+version = "5.0.5"
 edition = "2024"
 description = "DM Studio - Aplikasi desktop Windows untuk menata dan mencetak foto"
 authors = ["PT. Diamond Inti Solusindo <semarang@diamondintisolution.local>"]

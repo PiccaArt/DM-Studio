@@ -21,6 +21,7 @@ use crate::core::document::{
 };
 use crate::core::i18n::{Language, current_language, tr};
 use crate::core::layout::{AutoLayoutOptions, compute_grid_repeat_positions, max_grid_capacity};
+use crate::core::polaroid::{PolaroidFrame, PolaroidPreset};
 use crate::core::project::load_project_thumbnail_rgba;
 use crate::core::recent::{RecentStore, format_file_size};
 use crate::core::units::DEFAULT_DPI;
@@ -69,10 +70,14 @@ pub enum StudioTemplateId {
     Foto4RA4,
     Foto3RA4,
     Poster8RPlusA3,
+    Polaroid2RA4,
+    PolaroidInstaxMiniA4,
+    PolaroidInstaxSquareA4,
+    PolaroidClassicA4,
 }
 
 impl StudioTemplateId {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 11] = [
         Self::PasFoto3x4A4,
         Self::PasFoto4x6A4,
         Self::PasFoto2x3A4,
@@ -80,6 +85,10 @@ impl StudioTemplateId {
         Self::Foto4RA4,
         Self::Foto3RA4,
         Self::Poster8RPlusA3,
+        Self::Polaroid2RA4,
+        Self::PolaroidInstaxMiniA4,
+        Self::PolaroidInstaxSquareA4,
+        Self::PolaroidClassicA4,
     ];
 
     #[must_use]
@@ -91,7 +100,11 @@ impl StudioTemplateId {
             Self::PasFotoPaketCampurA4 => "Paket Pas Foto Campur (A4)",
             Self::Foto4RA4 => "Cetak Foto 4R di A4 (2 Slot)",
             Self::Foto3RA4 => "Cetak Foto 3R di A4 (4 Slot)",
-            Self::Poster8RPlusA3 => "Cetak 8R+ di A3 (2 Slot)",
+            Self::Poster8RPlusA3 => "Cetak 8R+ di A3+ (2 Slot)",
+            Self::Polaroid2RA4 => "Polaroid 2R Studio (A4)",
+            Self::PolaroidInstaxMiniA4 => "Polaroid Instax Mini (A4)",
+            Self::PolaroidInstaxSquareA4 => "Polaroid Instax Square (A4)",
+            Self::PolaroidClassicA4 => "Polaroid Klasik (A4)",
         }
     }
 
@@ -110,7 +123,23 @@ impl StudioTemplateId {
             ),
             Self::Foto4RA4 => ("A4 Potret", "1", "2 slot mendatar (152×102 mm)", "300 DPI"),
             Self::Foto3RA4 => ("A4 Potret", "1", "4 slot grid 2×2 (89×127 mm)", "300 DPI"),
-            Self::Poster8RPlusA3 => ("A3 Lanskap", "1", "2 slot tegak (203×305 mm)", "300 DPI"),
+            Self::Poster8RPlusA3 => ("A3+ Lanskap", "1", "2 slot tegak (203×305 mm)", "300 DPI"),
+            Self::Polaroid2RA4 => ("A4 Potret", "1", "9 slot Polaroid 2R (60×90 mm)", "300 DPI"),
+            Self::PolaroidInstaxMiniA4 => {
+                ("A4 Potret", "1", "9 slot Instax Mini (54×86 mm)", "300 DPI")
+            }
+            Self::PolaroidInstaxSquareA4 => (
+                "A4 Potret",
+                "1",
+                "6 slot Instax Square (72×86 mm)",
+                "300 DPI",
+            ),
+            Self::PolaroidClassicA4 => (
+                "A4 Potret",
+                "1",
+                "4 slot Polaroid Klasik (88×107 mm)",
+                "300 DPI",
+            ),
         }
     }
 
@@ -120,7 +149,7 @@ impl StudioTemplateId {
         let settings = match self {
             Self::Poster8RPlusA3 => DocumentSettings::from_preset(
                 self.title(),
-                PaperPreset::A3,
+                PaperPreset::A3Plus,
                 Orientation::Landscape,
                 MarginsMm::uniform(6.0),
                 DEFAULT_DPI,
@@ -143,10 +172,22 @@ impl StudioTemplateId {
             Self::PasFoto4x6A4 => add_grid_placeholders(&mut doc, "4×6 cm", 40.0, 60.0, 3.0, 0),
             Self::PasFoto2x3A4 => add_grid_placeholders(&mut doc, "2×3 cm", 20.0, 30.0, 3.0, 0),
             Self::Foto3RA4 => add_grid_placeholders(&mut doc, "3R", 89.0, 127.0, 4.0, 0),
-            Self::Poster8RPlusA3 => add_grid_placeholders(&mut doc, "8R+", 203.0, 305.0, 4.0, 0),
+            Self::Poster8RPlusA3 => add_grid_placeholders(&mut doc, "8R+", 203.0, 305.0, 8.0, 0),
             Self::Foto4RA4 => {
                 // 2 slot 4R (102×152 mm) diputar 90° kanan -> 152×102 mm agar muat lega di A4 Potret
                 add_grid_placeholders(&mut doc, "4R", 152.0, 102.0, 8.0, 1);
+            }
+            Self::Polaroid2RA4 => {
+                add_grid_polaroids(&mut doc, PolaroidPreset::Polaroid2R, 4.0);
+            }
+            Self::PolaroidInstaxMiniA4 => {
+                add_grid_polaroids(&mut doc, PolaroidPreset::InstaxMini, 5.0);
+            }
+            Self::PolaroidInstaxSquareA4 => {
+                add_grid_polaroids(&mut doc, PolaroidPreset::InstaxSquare, 5.0);
+            }
+            Self::PolaroidClassicA4 => {
+                add_grid_polaroids(&mut doc, PolaroidPreset::PolaroidClassic, 6.0);
             }
             Self::PasFotoPaketCampurA4 => {
                 // Baris 1: 4 slot 4×6 cm (40×60 mm)
@@ -241,6 +282,47 @@ fn add_grid_placeholders(
     }
 }
 
+fn add_grid_polaroids(doc: &mut Document, preset: PolaroidPreset, gap_mm: f64) {
+    let frame = PolaroidFrame::from_preset(preset);
+    let (slot_w, slot_h) = preset.outer_size_mm();
+    let label = preset.short_label();
+    let area = doc.printable_area_mm();
+    let (_, _, max_total) = max_grid_capacity(slot_w, slot_h, area, gap_mm);
+    let positions = compute_grid_repeat_positions(
+        slot_w,
+        slot_h,
+        max_total,
+        area,
+        AutoLayoutOptions {
+            gap_mm,
+            center_in_printable_area: true,
+        },
+    );
+    for (idx, (x, y)) in positions.into_iter().enumerate() {
+        let id = doc.alloc_layer_id();
+        doc.layers.push(Layer {
+            id,
+            name: format!("{label} #{}", idx + 1),
+            kind: LayerKind::Placeholder {
+                preset_label: label.clone(),
+            },
+            visible: true,
+            locked: false,
+            keep_aspect_ratio: true,
+            x_mm: x,
+            y_mm: y,
+            width_mm: slot_w,
+            height_mm: slot_h,
+            crop: CropRect::full(),
+            color: ColorAdjustments::neutral(),
+            rotation_quarter: 0,
+            flip_h: false,
+            flip_v: false,
+            polaroid: Some(frame.clone()),
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_placeholder(
     doc: &mut Document,
@@ -271,6 +353,7 @@ fn push_placeholder(
         rotation_quarter,
         flip_h: false,
         flip_v: false,
+        polaroid: None,
     });
 }
 
@@ -958,6 +1041,13 @@ fn template_preview_card(ui: &mut egui::Ui, tpl: StudioTemplateId, width: f32) -
     let paper_r = Rect::from_center_size(preview_area.center(), paper_sz);
     p.rect_filled(paper_r, 1.5, Color32::WHITE);
 
+    let is_polaroid = matches!(
+        tpl,
+        StudioTemplateId::Polaroid2RA4
+            | StudioTemplateId::PolaroidInstaxMiniA4
+            | StudioTemplateId::PolaroidInstaxSquareA4
+            | StudioTemplateId::PolaroidClassicA4
+    );
     let (g_cols, g_rows) = match tpl {
         StudioTemplateId::PasFoto3x4A4 => (5, 5),
         StudioTemplateId::PasFoto4x6A4 => (4, 4),
@@ -966,6 +1056,9 @@ fn template_preview_card(ui: &mut egui::Ui, tpl: StudioTemplateId, width: f32) -
         StudioTemplateId::Foto4RA4 => (1, 2),
         StudioTemplateId::Foto3RA4 => (2, 2),
         StudioTemplateId::Poster8RPlusA3 => (2, 1),
+        StudioTemplateId::Polaroid2RA4 | StudioTemplateId::PolaroidInstaxMiniA4 => (3, 3),
+        StudioTemplateId::PolaroidInstaxSquareA4 => (2, 3),
+        StudioTemplateId::PolaroidClassicA4 => (2, 2),
     };
     let inner = paper_r.shrink(3.5);
     let cell_w = (inner.width() - (g_cols as f32 - 1.0) * 1.5) / g_cols as f32;
@@ -979,7 +1072,25 @@ fn template_preview_card(ui: &mut egui::Ui, tpl: StudioTemplateId, width: f32) -
                 ),
                 Vec2::new(cell_w, cell_h),
             );
-            p.rect_filled(cr, 0.5, Color32::from_rgb(198, 214, 236));
+            if is_polaroid {
+                p.rect_filled(cr, 0.5, Color32::WHITE);
+                p.rect_stroke(
+                    cr,
+                    0.5,
+                    Stroke::new(0.6, Color32::from_rgb(172, 178, 190)),
+                    egui::StrokeKind::Inside,
+                );
+                let pad_s = (cr.width() * 0.11).max(1.0);
+                let pad_t = (cr.height() * 0.08).max(1.0);
+                let pad_b = (cr.height() * 0.24).max(2.0);
+                let win = Rect::from_min_max(
+                    Pos2::new(cr.min.x + pad_s, cr.min.y + pad_t),
+                    Pos2::new(cr.max.x - pad_s, cr.max.y - pad_b),
+                );
+                p.rect_filled(win, 0.3, Color32::from_rgb(198, 214, 236));
+            } else {
+                p.rect_filled(cr, 0.5, Color32::from_rgb(198, 214, 236));
+            }
         }
     }
 
@@ -1354,4 +1465,54 @@ fn draw_clipped_cell_text(
         font_id,
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semua_template_welcome_menghasilkan_slot_placeholder_tidak_kosong() {
+        for tpl in StudioTemplateId::ALL {
+            let doc = tpl.build_document();
+            assert!(
+                !doc.layers.is_empty(),
+                "Template {:?} ({}) tidak boleh kosong!",
+                tpl,
+                tpl.title()
+            );
+        }
+        assert_eq!(
+            StudioTemplateId::Poster8RPlusA3
+                .build_document()
+                .layers
+                .len(),
+            2
+        );
+        assert_eq!(
+            StudioTemplateId::Polaroid2RA4.build_document().layers.len(),
+            9
+        );
+        assert_eq!(
+            StudioTemplateId::PolaroidInstaxMiniA4
+                .build_document()
+                .layers
+                .len(),
+            9
+        );
+        assert_eq!(
+            StudioTemplateId::PolaroidInstaxSquareA4
+                .build_document()
+                .layers
+                .len(),
+            6
+        );
+        assert_eq!(
+            StudioTemplateId::PolaroidClassicA4
+                .build_document()
+                .layers
+                .len(),
+            4
+        );
+    }
 }

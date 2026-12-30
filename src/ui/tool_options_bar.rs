@@ -15,6 +15,7 @@ use crate::core::units::current_display_unit;
 use crate::ui::canvas::{
     CanvasView, ColorSessionState, CropSessionState, FreeTransformState, TextSessionState,
 };
+use crate::ui::fonts::{dropdown_preview_font_id, ensure_fonts_loaded_batch, text_font_id};
 use crate::ui::panels::PanelEvent;
 use crate::ui::shortcuts::{ShortcutAction, temp_pan_shortcut_label};
 use crate::ui::theme;
@@ -94,48 +95,45 @@ fn show_move_options(
 ) -> PanelEvent {
     let mut event = PanelEvent::None;
 
-    theme::draw_tool_badge(ui, &tr("opt.badge.move"));
-    ui.separator();
-
     if selected_layers.is_empty() {
         if ui
             .add(theme::bar_button(format!(
-                "{} {} ({})",
-                icons::IMAGES,
-                tr("panel.layer.import_tip"),
-                ShortcutAction::ImportPhotos.label()
-            )))
-            .clicked()
-        {
-            event = PanelEvent::ImportPhotos;
-        }
-        if ui
-            .add(theme::bar_button(format!(
-                "{} {} ({})",
+                "{} {}",
                 icons::CLIPBOARD,
+                tr("menu.edit.paste")
+            )))
+            .on_hover_text(format!(
+                "{} ({})",
                 tr("menu.edit.paste"),
                 ShortcutAction::Paste.label()
-            )))
+            ))
             .clicked()
         {
             event = PanelEvent::PasteFromClipboard;
         }
         if ui
             .add(theme::bar_button(format!(
-                "{} Placeholder ({})",
+                "{} {}",
                 icons::IMAGE_SQUARE,
-                ShortcutAction::AddPlaceholder.label()
+                tr("layer.meta.placeholder")
             )))
+            .on_hover_text(format!(
+                "{} ({})",
+                tr("tool.placeholder"),
+                ShortcutAction::AddPlaceholder.label()
+            ))
             .clicked()
         {
             event = PanelEvent::OpenPlaceholderDialog;
         }
-        ui.separator();
-        ui.label(
-            RichText::new(tr("opt.move_hint"))
-                .small()
-                .color(theme::text_secondary()),
-        );
+        if !document.layers.is_empty() {
+            ui.separator();
+            ui.label(
+                RichText::new(tr("opt.move_hint"))
+                    .small()
+                    .color(theme::text_secondary()),
+            );
+        }
         return event;
     }
 
@@ -152,44 +150,57 @@ fn show_move_options(
         ui.separator();
         if ui
             .add(theme::bar_button(format!(
-                "{} {} ({})",
+                "{} {}",
                 icons::GRID_FOUR,
+                tr("opt.auto_layout")
+            )))
+            .on_hover_text(format!(
+                "{} ({})",
                 tr("opt.auto_layout"),
                 ShortcutAction::AutoLayout.label()
-            )))
+            ))
             .clicked()
         {
             event = PanelEvent::OpenAutoLayoutDialog;
         }
         if ui
             .add(theme::bar_button(format!(
-                "{} {} ({})",
+                "{} {}",
                 icons::STACK_PLUS,
+                tr("opt.duplicate")
+            )))
+            .on_hover_text(format!(
+                "{} ({})",
                 tr("opt.duplicate"),
                 ShortcutAction::DuplicateLayer.label()
-            )))
+            ))
             .clicked()
         {
             event = PanelEvent::DuplicateSelectedLayers;
         }
         if ui
             .add(theme::bar_button(format!(
-                "{} {} ({})",
+                "{} {}",
                 icons::TRASH,
+                tr("opt.delete")
+            )))
+            .on_hover_text(format!(
+                "{} ({})",
                 tr("opt.delete"),
                 ShortcutAction::DeleteLayer.label()
-            )))
+            ))
             .clicked()
         {
             event = PanelEvent::DeleteSelectedLayers;
         }
         ui.separator();
         if ui
-            .add(theme::bar_button(format!(
+            .add(theme::bar_button(tr("opt.deselect")))
+            .on_hover_text(format!(
                 "{} ({})",
                 tr("opt.deselect"),
                 ShortcutAction::DeselectAll.label()
-            )))
+            ))
             .clicked()
         {
             event = PanelEvent::DeselectAllLayers;
@@ -275,9 +286,9 @@ fn show_move_options(
     if ui
         .selectable_label(layer.keep_aspect_ratio, link_icon)
         .on_hover_text(if layer.keep_aspect_ratio {
-            "Terkunci (Link): ubah L otomatis menyesuaikan T"
+            tr("crop.link_on")
         } else {
-            "Bebas (Unlink): L dan T berdiri sendiri"
+            tr("crop.link_off")
         })
         .clicked()
     {
@@ -333,12 +344,16 @@ fn show_move_options(
         .add_enabled(
             editable,
             theme::bar_button(format!(
-                "{} {} ({})",
+                "{} {}",
                 icons::ARROWS_OUT,
-                tr("opt.free_transform"),
-                ShortcutAction::FreeTransform.label()
+                tr("opt.free_transform")
             )),
         )
+        .on_hover_text(format!(
+            "{} ({})",
+            tr("tool.free_transform"),
+            ShortcutAction::FreeTransform.label()
+        ))
         .clicked()
     {
         event = PanelEvent::StartFreeTransform(sel_id);
@@ -358,14 +373,13 @@ fn show_move_options(
         if ui
             .add_enabled(
                 editable,
-                theme::bar_button(format!(
-                    "{} {} ({})",
-                    icons::CLIPBOARD,
-                    tr("opt.paste_to_slot"),
-                    ShortcutAction::Paste.label()
-                )),
+                theme::bar_button(format!("{} {}", icons::CLIPBOARD, tr("opt.paste_to_slot"))),
             )
-            .on_hover_text(tr("menu.photo.paste"))
+            .on_hover_text(format!(
+                "{} ({})",
+                tr("menu.photo.paste"),
+                ShortcutAction::Paste.label()
+            ))
             .clicked()
         {
             event = PanelEvent::PasteFromClipboard;
@@ -374,13 +388,13 @@ fn show_move_options(
         if ui
             .add_enabled(
                 editable,
-                theme::bar_button(format!(
-                    "{} {} ({})",
-                    icons::PENCIL_SIMPLE,
-                    tr("opt.edit_text"),
-                    ShortcutAction::ToolText.label()
-                )),
+                theme::bar_button(format!("{} {}", icons::PENCIL_SIMPLE, tr("opt.edit_text"))),
             )
+            .on_hover_text(format!(
+                "{} ({})",
+                tr("opt.edit_text"),
+                ShortcutAction::ToolText.label()
+            ))
             .clicked()
         {
             event = PanelEvent::StartEditTextLayer(sel_id);
@@ -389,13 +403,13 @@ fn show_move_options(
         if ui
             .add_enabled(
                 editable,
-                theme::bar_button(format!(
-                    "{} {} ({})",
-                    icons::CROP,
-                    tr("opt.crop"),
-                    ShortcutAction::ToolCrop.label()
-                )),
+                theme::bar_button(format!("{} {}", icons::CROP, tr("opt.crop"))),
             )
+            .on_hover_text(format!(
+                "{} ({})",
+                tr("tool.crop"),
+                ShortcutAction::ToolCrop.label()
+            ))
             .clicked()
         {
             event = PanelEvent::StartCrop(sel_id);
@@ -403,13 +417,13 @@ fn show_move_options(
         if ui
             .add_enabled(
                 editable,
-                theme::bar_button(format!(
-                    "{} {} ({})",
-                    icons::SUN,
-                    tr("opt.color"),
-                    ShortcutAction::ToolBrightness.label()
-                )),
+                theme::bar_button(format!("{} {}", icons::SUN, tr("opt.color"))),
             )
+            .on_hover_text(format!(
+                "{} ({})",
+                tr("tool.brightness"),
+                ShortcutAction::ToolBrightness.label()
+            ))
             .clicked()
         {
             event = PanelEvent::StartColorAdjust(sel_id);
@@ -493,9 +507,9 @@ fn show_free_transform_options(
     if ui
         .selectable_label(ft.link_aspect, link_icon)
         .on_hover_text(if ft.link_aspect {
-            "Terkunci (Link): ubah L otomatis menyesuaikan T"
+            tr("crop.link_on")
         } else {
-            "Bebas (Unlink): L dan T berdiri sendiri"
+            tr("crop.link_off")
         })
         .clicked()
     {
@@ -526,21 +540,26 @@ fn show_free_transform_options(
     ui.separator();
     if ui
         .add(theme::confirm_bar_button(format!(
-            "{} {} ({})",
+            "{} {}",
             icons::CHECK,
+            tr("common.apply")
+        )))
+        .on_hover_text(format!(
+            "{} ({})",
             tr("common.apply"),
             ShortcutAction::Confirm.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::ConfirmFreeTransform;
     }
     if ui
-        .add(theme::cancel_bar_button(format!(
+        .add(theme::cancel_bar_button(tr("common.cancel")))
+        .on_hover_text(format!(
             "{} ({})",
             tr("common.cancel"),
             ShortcutAction::Cancel.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::CancelFreeTransform;
@@ -674,12 +693,13 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState, is_focused: b
             tr("opt.portrait")
         };
         if ui
-            .add(theme::bar_button(format!(
-                "{} {orient_text} ({})",
-                icons::SWAP,
+            .add(theme::bar_button(format!("{} {orient_text}", icons::SWAP)))
+            .on_hover_text(format!(
+                "{} ↔ {} ({})",
+                tr("opt.portrait"),
+                tr("opt.landscape"),
                 ShortcutAction::SwapCropOrientation.label()
-            )))
-            .on_hover_text(format!("{} ↔ {}", tr("opt.portrait"), tr("opt.landscape")))
+            ))
             .clicked()
         {
             cs.toggle_orientation();
@@ -693,21 +713,26 @@ fn show_crop_options(ui: &mut egui::Ui, cs: &mut CropSessionState, is_focused: b
     ui.separator();
     if ui
         .add(theme::confirm_bar_button(format!(
-            "{} {} ({})",
+            "{} {}",
             icons::CHECK,
+            tr("common.apply")
+        )))
+        .on_hover_text(format!(
+            "{} ({})",
             tr("common.apply"),
             ShortcutAction::Confirm.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::ConfirmCrop;
     }
     if ui
-        .add(theme::cancel_bar_button(format!(
+        .add(theme::cancel_bar_button(tr("common.cancel")))
+        .on_hover_text(format!(
             "{} ({})",
             tr("common.cancel"),
             ShortcutAction::Cancel.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::CancelCrop;
@@ -790,21 +815,26 @@ fn show_color_options(
     ui.separator();
     if ui
         .add(theme::confirm_bar_button(format!(
-            "{} {} ({})",
+            "{} {}",
             icons::CHECK,
+            tr("common.apply")
+        )))
+        .on_hover_text(format!(
+            "{} ({})",
             tr("common.apply"),
             ShortcutAction::Confirm.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::ConfirmColorAdjust;
     }
     if ui
-        .add(theme::cancel_bar_button(format!(
+        .add(theme::cancel_bar_button(tr("common.cancel")))
+        .on_hover_text(format!(
             "{} ({})",
             tr("common.cancel"),
             ShortcutAction::Cancel.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::CancelColorAdjust;
@@ -839,6 +869,246 @@ fn focus_toggle_button(ui: &mut egui::Ui, is_focused: bool) -> bool {
         .clicked()
 }
 
+/// Dropdown pemilih **Font Family** bergaya CorelDRAW (ringkas, pratinjau huruf asli per baris
+/// dengan *virtualized lazy loading*, dan kotak sampel *live* `AaBbYyZz` saat hover).
+/// Dipakai bersama di Bar Opsi Alat Teks, Bar Konteks Melayang Teks, dan Dialog Polaroid.
+pub fn show_font_family_picker(
+    ui: &mut egui::Ui,
+    combo_id: &str,
+    font_family: &mut String,
+    mut on_select_face: impl FnMut(&crate::core::system_fonts::SystemFontFace),
+    preview_sample: Option<&str>,
+    combo_width: f32,
+) {
+    let p = theme::palette();
+    let catalog = system_font_catalog();
+    let filter_mem_id = ui.scope_id().with((combo_id, "font_search_filter"));
+    let hover_mem_id = ui.scope_id().with((combo_id, "font_hover_preview"));
+
+    let mut font_filter: String = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<String>(filter_mem_id).unwrap_or_default());
+    let mut hovered_family: Option<String> = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<Option<String>>(hover_mem_id).unwrap_or(None));
+
+    let popup_w = 278.0_f32;
+    let selected_disp = font_family.clone();
+
+    let combo_resp = egui::ComboBox::from_id_salt(combo_id)
+        .width(combo_width)
+        .height(340.0)
+        .selected_text(&selected_disp)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(popup_w);
+            ui.set_max_width(popup_w);
+
+            // Baris pencarian + jumlah font + segarkan
+            let q_trim = font_filter.trim().to_ascii_lowercase();
+            let filtered: Vec<&crate::core::system_fonts::SystemFontFamily> = catalog
+                .families
+                .iter()
+                .filter(|fam| q_trim.is_empty() || fam.name.to_ascii_lowercase().contains(&q_trim))
+                .collect();
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.add_sized(
+                    egui::Vec2::new(popup_w - 76.0, 22.0),
+                    egui::TextEdit::singleline(&mut font_filter)
+                        .hint_text(tr("text.font.search_hint")),
+                );
+                ui.label(
+                    RichText::new(format!("{}", filtered.len()))
+                        .size(10.5)
+                        .monospace()
+                        .color(p.text_muted),
+                );
+                if ui
+                    .add_sized(
+                        egui::Vec2::new(24.0, 22.0),
+                        theme::bar_button(icons::ARROWS_CLOCKWISE),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr("text.font.rescan_tip"))
+                    .clicked()
+                {
+                    let _ = rescan_system_fonts();
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(2.0);
+
+            // Daftar font virtualized (hanya memuat font yang sedang tampil di layar -> tetap ringan!)
+            let row_h = 25.0_f32;
+            let mut hovered_this_frame: Option<String> = None;
+
+            egui::ScrollArea::vertical()
+                .id_salt((combo_id, "font_list_scroll"))
+                .max_height(206.0)
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, filtered.len(), |ui, row_range| {
+                    // Batch-load semua font yang sedang tampak di viewport dalam 1 kali pemanggilan
+                    let batch_reqs: Vec<(&str, &str)> = row_range
+                        .clone()
+                        .filter_map(|idx| filtered.get(idx))
+                        .map(|fam| (fam.name.as_str(), fam.default_style()))
+                        .collect();
+                    ensure_fonts_loaded_batch(ui.ctx(), &batch_reqs);
+
+                    for idx in row_range {
+                        let Some(fam) = filtered.get(idx) else {
+                            continue;
+                        };
+                        let is_selected = font_family.eq_ignore_ascii_case(&fam.name);
+                        let (row_rect, row_resp) = ui.allocate_exact_size(
+                            egui::Vec2::new(ui.available_width(), row_h),
+                            egui::Sense::click(),
+                        );
+                        let is_hovered = row_resp.hovered();
+                        if is_hovered {
+                            hovered_this_frame = Some(fam.name.clone());
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+
+                        let painter = ui.painter();
+                        if is_selected {
+                            painter.rect_filled(
+                                row_rect,
+                                egui::CornerRadius::same(theme::CONTROL_RADIUS),
+                                p.accent_amber_fill,
+                            );
+                        } else if is_hovered {
+                            painter.rect_filled(
+                                row_rect,
+                                egui::CornerRadius::same(theme::CONTROL_RADIUS),
+                                p.bg_control_hover,
+                            );
+                        }
+
+                        // Kiri: nama font dirender memakai bentuk huruf asli font tersebut
+                        let sample_font =
+                            dropdown_preview_font_id(&fam.name, fam.default_style(), 13.5);
+                        let main_col = if is_selected {
+                            p.accent_amber
+                        } else {
+                            p.text_primary
+                        };
+                        let left_clip = egui::Rect::from_min_max(
+                            egui::Pos2::new(row_rect.min.x + 6.0, row_rect.min.y),
+                            egui::Pos2::new(row_rect.max.x - 84.0, row_rect.max.y),
+                        );
+                        painter.with_clip_rect(left_clip).text(
+                            egui::Pos2::new(left_clip.min.x, row_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &fam.name,
+                            sample_font,
+                            main_col,
+                        );
+
+                        // Kanan: nama bersih berukuran kecil (membantu saat font bergaya dekoratif/simbol)
+                        let right_clip = egui::Rect::from_min_max(
+                            egui::Pos2::new(row_rect.max.x - 80.0, row_rect.min.y),
+                            egui::Pos2::new(row_rect.max.x - 5.0, row_rect.max.y),
+                        );
+                        painter.with_clip_rect(right_clip).text(
+                            egui::Pos2::new(right_clip.max.x, row_rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            &fam.name,
+                            egui::FontId::proportional(9.5),
+                            p.text_muted,
+                        );
+
+                        if row_resp.clicked() {
+                            let def_style = fam.default_style();
+                            if let Some(face) = fam
+                                .faces
+                                .iter()
+                                .find(|f| f.style == def_style)
+                                .or_else(|| fam.faces.first())
+                            {
+                                on_select_face(face);
+                            } else {
+                                *font_family = fam.name.clone();
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+
+            if hovered_this_frame.is_some() {
+                hovered_family = hovered_this_frame;
+            }
+
+            // Kotak Pratinjau Sampel Ringkas di bagian bawah dropdown (ala CorelDRAW)
+            ui.add_space(4.0);
+            let preview_fam_name = hovered_family.as_deref().unwrap_or(font_family.as_str());
+            let preview_style_name = catalog
+                .find_family(preview_fam_name)
+                .map(|f| f.default_style())
+                .unwrap_or("Regular");
+            let preview_font = text_font_id(ui.ctx(), preview_fam_name, preview_style_name, 20.0);
+
+            let sample_text = preview_sample
+                .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .unwrap_or("AaBbYyZz 0123");
+
+            let (box_rect, _) =
+                ui.allocate_exact_size(egui::Vec2::new(popup_w, 48.0), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(
+                box_rect,
+                egui::CornerRadius::same(theme::CONTROL_RADIUS),
+                p.bg_input,
+            );
+            painter.rect_stroke(
+                box_rect,
+                egui::CornerRadius::same(theme::CONTROL_RADIUS),
+                egui::Stroke::new(1.0, p.border_subtle),
+                egui::StrokeKind::Inside,
+            );
+
+            // Garis panduan baseline halus (ala CorelDRAW, sangat lembut)
+            let base_y = box_rect.min.y + 28.0;
+            painter.line_segment(
+                [
+                    egui::Pos2::new(box_rect.min.x + 6.0, base_y),
+                    egui::Pos2::new(box_rect.max.x - 6.0, base_y),
+                ],
+                egui::Stroke::new(0.6, p.border_subtle),
+            );
+
+            let text_clip = box_rect.shrink2(egui::Vec2::new(8.0, 2.0));
+            painter.with_clip_rect(text_clip).text(
+                egui::Pos2::new(text_clip.min.x, box_rect.min.y + 18.0),
+                egui::Align2::LEFT_CENTER,
+                sample_text,
+                preview_font,
+                p.text_primary,
+            );
+            painter.with_clip_rect(text_clip).text(
+                egui::Pos2::new(text_clip.min.x, box_rect.max.y - 8.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{preview_fam_name} ({preview_style_name})"),
+                egui::FontId::proportional(9.5),
+                p.text_muted,
+            );
+        });
+
+    if combo_resp.inner.is_none() {
+        hovered_family = None;
+    }
+
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(filter_mem_id, font_filter));
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(hover_mem_id, hovered_family));
+}
+
 /// Opsi modular untuk Alat Teks (`T`).
 fn show_text_options(
     ui: &mut egui::Ui,
@@ -856,68 +1126,38 @@ fn show_text_options(
         default_style
     };
 
-    // 1. Pilihan Font Family Sistem Real-Time (dengan pencarian cepat di dalam dropdown)
+    // 1. Pilihan Font Family Sistem Real-Time dengan sampel huruf nyata ala CorelDRAW
     let catalog = system_font_catalog();
-    let filter_mem_id = ui.scope_id().with("font_family_search_filter");
-    let mut font_filter: String = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<String>(filter_mem_id).unwrap_or_default());
-
-    egui::ComboBox::from_id_salt("text_font_family_combo")
-        .width(185.0)
-        .selected_text(&style.font_family)
-        .show_ui(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    egui::Vec2::new(142.0, 22.0),
-                    egui::TextEdit::singleline(&mut font_filter).hint_text("Cari font..."),
-                );
-                if ui
-                    .add(theme::bar_button(icons::ARROWS_CLOCKWISE))
-                    .on_hover_text("Pindai ulang font sistem Windows")
-                    .clicked()
-                {
-                    let _ = rescan_system_fonts();
-                }
-            });
-            ui.separator();
-
-            let q = font_filter.trim().to_ascii_lowercase();
-            egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    for fam in &catalog.families {
-                        if !q.is_empty() && !fam.name.to_ascii_lowercase().contains(&q) {
-                            continue;
-                        }
-                        let is_selected = style.font_family.eq_ignore_ascii_case(&fam.name);
-                        if ui.selectable_label(is_selected, &fam.name).clicked() {
-                            let target_style = fam
-                                .faces
-                                .iter()
-                                .find(|f| f.style.eq_ignore_ascii_case(&style.font_style))
-                                .or_else(|| {
-                                    let def = fam.default_style();
-                                    fam.faces.iter().find(|f| f.style == def)
-                                })
-                                .or_else(|| fam.faces.first());
-                            if let Some(face) = target_style {
-                                style.apply_font_face(
-                                    face.family.clone(),
-                                    face.style.clone(),
-                                    face.weight,
-                                    face.is_italic,
-                                );
-                            } else {
-                                style.font_family = fam.name.clone();
-                                style.font_style = "Regular".to_owned();
-                            }
-                        }
-                    }
-                });
-        });
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(filter_mem_id, font_filter));
+    let sample_owned = style.content.clone();
+    let cur_style = style.font_style.clone();
+    let mut picked_face: Option<(String, String, u16, bool)> = None;
+    show_font_family_picker(
+        ui,
+        "text_font_family_combo",
+        &mut style.font_family,
+        |face| {
+            // Pertahankan gaya aktif (mis. Bold/Italic) bila tersedia pada keluarga baru
+            let target = catalog
+                .find_family(&face.family)
+                .and_then(|fam| {
+                    fam.faces
+                        .iter()
+                        .find(|f| f.style.eq_ignore_ascii_case(&cur_style))
+                })
+                .unwrap_or(face);
+            picked_face = Some((
+                target.family.clone(),
+                target.style.clone(),
+                target.weight,
+                target.is_italic,
+            ));
+        },
+        Some(sample_owned.as_str()),
+        185.0,
+    );
+    if let Some((fam, st, w, it)) = picked_face {
+        style.apply_font_face(fam, st, w, it);
+    }
 
     // 2. Kolom Dropdown Font Style Asli di sebelah kanan Font Family (Regular / Bold / Black / Narrow / Italic / ...)
     let available_faces = catalog
@@ -1047,20 +1287,22 @@ fn show_text_options(
     if text_session.is_some() {
         if ui
             .add(theme::confirm_bar_button(format!(
-                "{} {} (Ctrl+Enter)",
+                "{} {}",
                 icons::CHECK,
                 tr("common.apply")
             )))
+            .on_hover_text(format!("{} (Ctrl+Enter)", tr("common.apply")))
             .clicked()
         {
             event = PanelEvent::ConfirmTextEdit;
         }
         if ui
-            .add(theme::cancel_bar_button(format!(
+            .add(theme::cancel_bar_button(tr("common.cancel")))
+            .on_hover_text(format!(
                 "{} ({})",
                 tr("common.cancel"),
                 ShortcutAction::Cancel.label()
-            )))
+            ))
             .clicked()
         {
             event = PanelEvent::CancelTextEdit;
@@ -1146,21 +1388,23 @@ fn show_zoom_controls_inline(
         event = PanelEvent::ZoomIn;
     }
     if ui
-        .add(theme::bar_button(format!(
+        .add(theme::bar_button(tr("opt.zoom_fit")))
+        .on_hover_text(format!(
             "{} ({})",
-            tr("opt.zoom_fit"),
+            tr("tabbar.zoom_fit_tip"),
             ShortcutAction::ZoomFit.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::ZoomFit;
     }
     if ui
-        .add(theme::bar_button(format!(
+        .add(theme::bar_button(tr("opt.zoom_100")))
+        .on_hover_text(format!(
             "{} ({})",
-            tr("opt.zoom_100"),
+            tr("menu.view.zoom_100"),
             ShortcutAction::ZoomActual.label()
-        )))
+        ))
         .clicked()
     {
         event = PanelEvent::ZoomActual;

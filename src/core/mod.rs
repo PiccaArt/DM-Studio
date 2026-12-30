@@ -9,6 +9,7 @@ pub mod image_asset;
 pub mod layout;
 pub mod loader;
 pub mod pdf_export;
+pub mod polaroid;
 pub mod printer;
 pub mod project;
 pub mod recent;

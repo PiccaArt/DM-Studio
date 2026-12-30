@@ -11,7 +11,7 @@
     <a href="https://github.com/PiccaArt/DM-Studio/stargazers"><img src="https://img.shields.io/github/stars/PiccaArt/DM-Studio?style=flat&logo=github&label=Stars&color=2b7de9" alt="Stars" /></a>
     <a href="https://github.com/PiccaArt/DM-Studio/releases"><img src="https://img.shields.io/github/downloads/PiccaArt/DM-Studio/total?style=flat&logo=github&label=Downloads&color=3fb950" alt="Downloads" /></a>
     <a href="https://github.com/PiccaArt/DM-Studio/network/members"><img src="https://img.shields.io/github/forks/PiccaArt/DM-Studio?style=flat&logo=github&label=Forks&color=2b7de9" alt="Forks" /></a>
-    <a href="https://github.com/PiccaArt/DM-Studio/releases/latest"><img src="https://img.shields.io/badge/Version-v5.0.4-e5a43b?style=flat" alt="Version" /></a>
+    <a href="https://github.com/PiccaArt/DM-Studio/releases/latest"><img src="https://img.shields.io/badge/Version-v5.0.5-e5a43b?style=flat" alt="Version" /></a>
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=flat&logo=windows" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/Rust-native-d35400?style=flat&logo=rust" alt="Rust Native" />
   </p>
