@@ -50,7 +50,7 @@ pub struct ThemePalette {
     pub grip_dot_idle: Color32,
 }
 
-/// Palet **Antigravity Neutral Dark** (abu-abu karbon murni ala IDE modern tanpa bias biru + aksen Amber hangat).
+/// Palet **Antigravity Neutral Dark** (abu-abu karbon netral + aksen & hover biru studio lembut).
 pub const DARK_PALETTE: ThemePalette = ThemePalette {
     bg_canvas: Color32::from_rgb(31, 31, 31),
     bg_chrome: Color32::from_rgb(24, 24, 24),
@@ -58,17 +58,17 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     bg_card_header: Color32::from_rgb(34, 34, 34),
     bg_input: Color32::from_rgb(20, 20, 20),
     bg_control: Color32::from_rgb(42, 42, 42),
-    bg_control_hover: Color32::from_rgb(53, 53, 53),
-    bg_control_active: Color32::from_rgb(64, 64, 64),
-    bg_layer_row: Color32::from_rgb(36, 36, 36),
+    bg_control_hover: Color32::from_rgb(47, 54, 65),
+    bg_control_active: Color32::from_rgb(60, 60, 60),
+    bg_layer_row: Color32::from_rgb(35, 35, 35),
 
-    border_subtle: Color32::from_rgb(45, 45, 45),
-    border_strong: Color32::from_rgb(66, 66, 66),
+    border_subtle: Color32::from_rgb(46, 46, 46),
+    border_strong: Color32::from_rgb(72, 76, 84),
 
-    accent_amber: Color32::from_rgb(229, 164, 59),
-    accent_amber_border: Color32::from_rgb(184, 126, 38),
-    accent_amber_fill: Color32::from_rgb(62, 46, 22),
-    accent_amber_soft: Color32::from_rgb(44, 34, 18),
+    accent_amber: Color32::from_rgb(96, 156, 236),
+    accent_amber_border: Color32::from_rgb(74, 118, 178),
+    accent_amber_fill: Color32::from_rgb(37, 50, 68),
+    accent_amber_soft: Color32::from_rgb(32, 42, 56),
 
     text_primary: Color32::from_rgb(228, 228, 228),
     text_secondary: Color32::from_rgb(158, 158, 158),
@@ -76,7 +76,7 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
 
     icon_emerald: Color32::from_rgb(76, 217, 139),
     icon_sky: Color32::from_rgb(90, 180, 255),
-    icon_amber: Color32::from_rgb(240, 174, 67),
+    icon_amber: Color32::from_rgb(112, 166, 236),
     icon_violet: Color32::from_rgb(179, 136, 255),
     icon_coral: Color32::from_rgb(240, 108, 108),
     icon_cyan: Color32::from_rgb(77, 214, 214),
@@ -85,8 +85,7 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     grip_dot_idle: Color32::from_rgb(104, 104, 104),
 };
 
-/// Palet **Studio Light** (terang bersih ala studio profesional: latar kanvas abu-abu netral
-/// lembut agar kertas cetak putih tetap kontras tajam, kartu putih bersih, teks arang tegas).
+/// Palet **Studio Light** (terang bersih ala studio profesional + aksen & hover biru studio lembut).
 pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     bg_canvas: Color32::from_rgb(212, 217, 226),
     bg_chrome: Color32::from_rgb(237, 240, 245),
@@ -94,17 +93,17 @@ pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     bg_card_header: Color32::from_rgb(242, 245, 249),
     bg_input: Color32::from_rgb(245, 247, 251),
     bg_control: Color32::from_rgb(232, 236, 243),
-    bg_control_hover: Color32::from_rgb(220, 226, 236),
-    bg_control_active: Color32::from_rgb(208, 216, 229),
+    bg_control_hover: Color32::from_rgb(226, 235, 248),
+    bg_control_active: Color32::from_rgb(210, 215, 224),
     bg_layer_row: Color32::from_rgb(244, 246, 250),
 
     border_subtle: Color32::from_rgb(212, 218, 228),
-    border_strong: Color32::from_rgb(178, 187, 202),
+    border_strong: Color32::from_rgb(172, 182, 198),
 
-    accent_amber: Color32::from_rgb(196, 122, 16),
-    accent_amber_border: Color32::from_rgb(212, 142, 34),
-    accent_amber_fill: Color32::from_rgb(253, 238, 210),
-    accent_amber_soft: Color32::from_rgb(254, 246, 230),
+    accent_amber: Color32::from_rgb(38, 108, 210),
+    accent_amber_border: Color32::from_rgb(112, 156, 218),
+    accent_amber_fill: Color32::from_rgb(222, 235, 252),
+    accent_amber_soft: Color32::from_rgb(235, 243, 254),
 
     text_primary: Color32::from_rgb(24, 28, 38),
     text_secondary: Color32::from_rgb(80, 88, 106),
@@ -112,7 +111,7 @@ pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
 
     icon_emerald: Color32::from_rgb(24, 152, 86),
     icon_sky: Color32::from_rgb(26, 118, 210),
-    icon_amber: Color32::from_rgb(198, 126, 18),
+    icon_amber: Color32::from_rgb(44, 114, 212),
     icon_violet: Color32::from_rgb(122, 74, 214),
     icon_coral: Color32::from_rgb(208, 56, 62),
     icon_cyan: Color32::from_rgb(14, 144, 156),
@@ -370,16 +369,16 @@ pub fn apply_studio_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.widgets.hovered.corner_radius = CornerRadius::same(CONTROL_RADIUS);
     visuals.widgets.hovered.expansion = 0.0;
 
-    visuals.widgets.active.bg_fill = p.accent_amber_fill;
-    visuals.widgets.active.weak_bg_fill = p.accent_amber_fill;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent_amber);
+    visuals.widgets.active.bg_fill = p.bg_control_active;
+    visuals.widgets.active.weak_bg_fill = p.bg_control_active;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, hover_fg);
     visuals.widgets.active.corner_radius = CornerRadius::same(CONTROL_RADIUS);
     visuals.widgets.active.expansion = 0.0;
 
     visuals.widgets.open.bg_fill = p.bg_control_active;
     visuals.widgets.open.weak_bg_fill = p.bg_control_active;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.accent_amber_border);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, hover_fg);
     visuals.widgets.open.corner_radius = CornerRadius::same(CONTROL_RADIUS);
 
@@ -431,8 +430,8 @@ pub fn draw_grip_dots(ui: &mut egui::Ui, horizontal: bool, tooltip: &str) -> egu
 pub fn draw_tool_badge(ui: &mut egui::Ui, label: &str) {
     let p = palette();
     egui::Frame::NONE
-        .fill(p.accent_amber_soft)
-        .stroke(Stroke::new(1.0, p.accent_amber_border))
+        .fill(p.bg_control)
+        .stroke(Stroke::new(1.0, p.border_strong))
         .corner_radius(CornerRadius::same(CONTROL_RADIUS))
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
@@ -440,7 +439,7 @@ pub fn draw_tool_badge(ui: &mut egui::Ui, label: &str) {
                 RichText::new(label)
                     .size(10.5)
                     .strong()
-                    .color(p.accent_amber),
+                    .color(p.text_primary),
             );
         });
 }
@@ -450,7 +449,7 @@ pub fn draw_tool_badge(ui: &mut egui::Ui, label: &str) {
 pub fn confirm_button(label: impl Into<String>) -> egui::Button<'static> {
     let p = palette();
     egui::Button::new(RichText::new(label.into()).strong().color(p.text_primary))
-        .fill(p.bg_control_hover)
+        .fill(p.bg_control_active)
         .stroke(Stroke::new(1.0, p.border_strong))
         .corner_radius(CornerRadius::same(CONTROL_RADIUS))
         .min_size(Vec2::new(108.0, DIALOG_BTN_HEIGHT))
@@ -599,4 +598,62 @@ pub fn dialog_body_frame() -> egui::Frame {
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::same(12))
+}
+
+/// Warna solid penanda label layer (ala Photoshop) yang selaras untuk Tema Gelap & Terang.
+#[must_use]
+pub fn layer_label_swatch(color: crate::core::document::LayerLabelColor) -> Option<Color32> {
+    use crate::core::document::LayerLabelColor;
+    let light = is_light_theme();
+    match color {
+        LayerLabelColor::None => None,
+        LayerLabelColor::Red => Some(if light {
+            Color32::from_rgb(214, 58, 58)
+        } else {
+            Color32::from_rgb(220, 78, 78)
+        }),
+        LayerLabelColor::Orange => Some(if light {
+            Color32::from_rgb(222, 120, 32)
+        } else {
+            Color32::from_rgb(232, 142, 58)
+        }),
+        LayerLabelColor::Yellow => Some(if light {
+            Color32::from_rgb(202, 162, 24)
+        } else {
+            Color32::from_rgb(222, 188, 58)
+        }),
+        LayerLabelColor::Green => Some(if light {
+            Color32::from_rgb(46, 152, 82)
+        } else {
+            Color32::from_rgb(76, 180, 110)
+        }),
+        LayerLabelColor::Blue => Some(if light {
+            Color32::from_rgb(48, 118, 214)
+        } else {
+            Color32::from_rgb(82, 148, 234)
+        }),
+        LayerLabelColor::Violet => Some(if light {
+            Color32::from_rgb(132, 78, 206)
+        } else {
+            Color32::from_rgb(158, 110, 226)
+        }),
+        LayerLabelColor::Gray => Some(if light {
+            Color32::from_rgb(126, 132, 144)
+        } else {
+            Color32::from_rgb(136, 142, 152)
+        }),
+    }
+}
+
+/// Warna latar lembut untuk kolom ikon mata pada kartu layer yang diberi warna label.
+#[must_use]
+pub fn layer_label_tint(color: crate::core::document::LayerLabelColor) -> Option<Color32> {
+    let base = layer_label_swatch(color)?;
+    let alpha = if is_light_theme() { 48 } else { 52 };
+    Some(Color32::from_rgba_unmultiplied(
+        base.r(),
+        base.g(),
+        base.b(),
+        alpha,
+    ))
 }

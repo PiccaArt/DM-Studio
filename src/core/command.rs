@@ -5,8 +5,9 @@ use crate::core::color::ColorAdjustments;
 use crate::core::crop::{CropRect, compute_cover_crop_rect};
 use crate::core::document::{
     CutMarksSettings, Document, DocumentError, DocumentSettings, GuideId, GuideLine,
-    GuideOrientation, Layer, LayerId, LayerKind, MIN_LAYER_MM,
+    GuideOrientation, Layer, LayerId, LayerKind, LayerLabelColor, MIN_LAYER_MM,
 };
+use crate::core::effects::LayerStyle;
 use crate::core::image_asset::{
     ImageAsset, ImageAssetId, ImageOrigin, LoadedImageData, compute_initial_layer_rect_mm,
 };
@@ -125,10 +126,12 @@ pub enum DocumentCommand {
         width_mm: f64,
         height_mm: f64,
     },
-    /// Memperbarui isi, font, ukuran, warna, atau perataan layer teks.
+    /// Memperbarui isi, posisi, font, ukuran, warna, atau perataan layer teks.
     UpdateTextLayer {
         layer_id: LayerId,
         text: TextLayerData,
+        x_mm: f64,
+        y_mm: f64,
         width_mm: f64,
         height_mm: f64,
     },
@@ -217,6 +220,16 @@ pub enum DocumentCommand {
         layer_ids: Vec<LayerId>,
         frame: Option<PolaroidFrame>,
     },
+    /// Mengatur warna label penanda pada satu atau beberapa layer terpilih sekaligus.
+    SetLayersLabelColor {
+        layer_ids: Vec<LayerId>,
+        color: LayerLabelColor,
+    },
+    /// Menerapkan gaya **Blending Options / Layer Style** ke satu atau beberapa layer terpilih sekaligus.
+    SetLayersStyle {
+        layer_ids: Vec<LayerId>,
+        style: LayerStyle,
+    },
     /// Menghapus seluruh garis bantu (*Guideline*) di dokumen.
     ClearAllGuides,
 }
@@ -289,6 +302,11 @@ impl DocumentCommand {
             Self::AddPolaroidLayers { .. } => "cmd.add_polaroid",
             Self::SetLayersPolaroid { frame: Some(_), .. } => "cmd.set_polaroid",
             Self::SetLayersPolaroid { frame: None, .. } => "cmd.remove_polaroid",
+            Self::SetLayersLabelColor { .. } => "cmd.set_layer_color",
+            Self::SetLayersStyle { style, .. } if !style.has_active_effects() => {
+                "cmd.clear_layer_style"
+            }
+            Self::SetLayersStyle { .. } => "cmd.set_layer_style",
             Self::ClearAllGuides => "cmd.clear_guides",
         }
     }
@@ -502,6 +520,8 @@ impl CommandManager {
                         flip_h: false,
                         flip_v: false,
                         polaroid: None,
+                        label_color: LayerLabelColor::None,
+                        style: LayerStyle::default(),
                     });
                     added_ids.push(layer_id);
                 }
@@ -1051,16 +1071,22 @@ impl CommandManager {
                     flip_h: false,
                     flip_v: false,
                     polaroid: None,
+                    label_color: LayerLabelColor::None,
+                    style: LayerStyle::default(),
                 });
                 Ok(CommandOutcome::single(label, layer_id))
             }
             DocumentCommand::UpdateTextLayer {
                 layer_id,
                 text,
+                x_mm,
+                y_mm,
                 width_mm,
                 height_mm,
             } => {
-                if !width_mm.is_finite()
+                if !x_mm.is_finite()
+                    || !y_mm.is_finite()
+                    || !width_mm.is_finite()
                     || !height_mm.is_finite()
                     || width_mm < MIN_LAYER_MM
                     || height_mm < MIN_LAYER_MM
@@ -1081,6 +1107,8 @@ impl CommandManager {
                 let target = &mut document.layers[idx];
                 target.name = normalized.suggested_layer_name();
                 target.kind = LayerKind::Text(normalized);
+                target.x_mm = x_mm;
+                target.y_mm = y_mm;
                 target.width_mm = width_mm;
                 target.height_mm = height_mm;
                 Ok(CommandOutcome::single(label, layer_id))
@@ -1371,6 +1399,8 @@ impl CommandManager {
                         flip_h: false,
                         flip_v: false,
                         polaroid: None,
+                        label_color: LayerLabelColor::None,
+                        style: LayerStyle::default(),
                     });
                     added_ids.push(layer_id);
                 }
@@ -1664,6 +1694,8 @@ impl CommandManager {
                     flip_h: false,
                     flip_v: false,
                     polaroid: None,
+                    label_color: LayerLabelColor::None,
+                    style: LayerStyle::default(),
                 });
 
                 Ok(CommandOutcome::single(label, layer_id))
@@ -1824,6 +1856,8 @@ impl CommandManager {
                         flip_h: false,
                         flip_v: false,
                         polaroid: Some(clean_frame.clone()),
+                        label_color: LayerLabelColor::None,
+                        style: LayerStyle::default(),
                     });
                     added_ids.push(layer_id);
                 }
@@ -1872,6 +1906,65 @@ impl CommandManager {
                     }
                 }
 
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: target_ids,
+                })
+            }
+            DocumentCommand::SetLayersLabelColor { layer_ids, color } => {
+                let valid_ids: Vec<LayerId> = layer_ids
+                    .into_iter()
+                    .filter(|id| document.layer_index(*id).is_some())
+                    .collect();
+                if valid_ids.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                let changed = valid_ids.iter().any(|id| {
+                    document
+                        .layer_by_id(*id)
+                        .is_some_and(|l| l.label_color != color)
+                });
+                if !changed {
+                    return Ok(CommandOutcome {
+                        label,
+                        focus_layers: valid_ids,
+                    });
+                }
+                self.record_before_mutation(document.clone(), label);
+                for id in &valid_ids {
+                    if let Some(idx) = document.layer_index(*id) {
+                        document.layers[idx].label_color = color;
+                    }
+                }
+                Ok(CommandOutcome {
+                    label,
+                    focus_layers: valid_ids,
+                })
+            }
+            DocumentCommand::SetLayersStyle { layer_ids, style } => {
+                let target_ids: Vec<LayerId> = layer_ids
+                    .into_iter()
+                    .filter(|id| document.layer_by_id(*id).is_some_and(|l| !l.locked))
+                    .collect();
+                if target_ids.is_empty() {
+                    return Ok(CommandOutcome::none(label));
+                }
+                let clean = style.sanitized();
+                let changed = target_ids
+                    .iter()
+                    .any(|id| document.layer_by_id(*id).is_some_and(|l| l.style != clean));
+                if !changed {
+                    return Ok(CommandOutcome {
+                        label,
+                        focus_layers: target_ids,
+                    });
+                }
+                self.record_before_mutation(document.clone(), label);
+                for id in &target_ids {
+                    if let Some(idx) = document.layer_index(*id) {
+                        document.layers[idx].style = clean;
+                    }
+                }
                 Ok(CommandOutcome {
                     label,
                     focus_layers: target_ids,
@@ -2361,12 +2454,16 @@ mod tests {
                 DocumentCommand::UpdateTextLayer {
                     layer_id: id,
                     text: teks_edit,
+                    x_mm: 25.0,
+                    y_mm: 30.0,
                     width_mm: 90.0,
                     height_mm: 18.0,
                 },
             )
             .expect("edit teks harus sukses");
         assert_eq!(doc.layers[0].name, "Studio DM");
+        assert!((doc.layers[0].x_mm - 25.0).abs() < 1e-6);
+        assert!((doc.layers[0].y_mm - 30.0).abs() < 1e-6);
 
         assert_eq!(manager.undo(&mut doc), Some("cmd.edit_text"));
         assert_eq!(doc.layers[0].name, "Wisuda 2026");
@@ -3185,5 +3282,107 @@ mod tests {
 
         assert_eq!(manager.undo(&mut doc), Some("cmd.remove_polaroid"));
         assert_eq!(doc.layers[0].polaroid, Some(frame));
+    }
+
+    #[test]
+    fn label_warna_layer_mendukung_multi_layer_undo_redo_dan_serialisasi() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::new(20);
+
+        let add = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "3x4".to_owned(),
+                    width_mm: 30.0,
+                    height_mm: 40.0,
+                    positions_mm: vec![(10.0, 10.0), (45.0, 10.0)],
+                },
+            )
+            .expect("tambah 2 placeholder harus sukses");
+        assert_eq!(doc.layers[0].label_color, LayerLabelColor::None);
+        assert_eq!(doc.layers[1].label_color, LayerLabelColor::None);
+
+        // Warnai kedua layer menjadi Biru sekaligus dalam 1 langkah Undo
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::SetLayersLabelColor {
+                    layer_ids: add.focus_layers.clone(),
+                    color: LayerLabelColor::Blue,
+                },
+            )
+            .expect("set label warna harus sukses");
+        assert_eq!(doc.layers[0].label_color, LayerLabelColor::Blue);
+        assert_eq!(doc.layers[1].label_color, LayerLabelColor::Blue);
+
+        // Pastikan tersimpan & terbaca akurat lewat JSON (.dmps)
+        let json = serde_json::to_string(&doc.layers[0]).expect("serialisasi layer harus sukses");
+        let parsed: Layer = serde_json::from_str(&json).expect("deserialisasi layer harus sukses");
+        assert_eq!(parsed.label_color, LayerLabelColor::Blue);
+
+        // Undo mengembalikan ke Tanpa Warna, Redo mengembalikan ke Biru
+        assert_eq!(manager.undo(&mut doc), Some("cmd.set_layer_color"));
+        assert_eq!(doc.layers[0].label_color, LayerLabelColor::None);
+        assert_eq!(doc.layers[1].label_color, LayerLabelColor::None);
+
+        assert_eq!(manager.redo(&mut doc), Some("cmd.set_layer_color"));
+        assert_eq!(doc.layers[0].label_color, LayerLabelColor::Blue);
+        assert_eq!(doc.layers[1].label_color, LayerLabelColor::Blue);
+    }
+
+    #[test]
+    fn blending_options_layer_style_mendukung_multi_layer_undo_redo_dan_serialisasi() {
+        let mut doc = Document::default();
+        let mut manager = CommandManager::new(20);
+
+        let add = manager
+            .execute(
+                &mut doc,
+                DocumentCommand::AddPlaceholderLayers {
+                    preset_label: "4x6".to_owned(),
+                    width_mm: 40.0,
+                    height_mm: 60.0,
+                    positions_mm: vec![(10.0, 10.0), (55.0, 10.0)],
+                },
+            )
+            .expect("tambah 2 placeholder harus sukses");
+        assert!(!doc.layers[0].style.has_active_effects());
+
+        let mut custom = LayerStyle {
+            opacity: 0.85,
+            corner_radius_mm: 4.0,
+            ..LayerStyle::default()
+        };
+        custom.stroke.enabled = true;
+        custom.stroke.width_mm = 1.0;
+        custom.drop_shadow.enabled = true;
+
+        manager
+            .execute(
+                &mut doc,
+                DocumentCommand::SetLayersStyle {
+                    layer_ids: add.focus_layers.clone(),
+                    style: custom,
+                },
+            )
+            .expect("set layer style harus sukses");
+        assert!(doc.layers[0].style.has_active_effects());
+        assert!(doc.layers[1].style.stroke.enabled);
+        assert!((doc.layers[0].style.corner_radius_mm - 4.0).abs() < 1e-6);
+
+        // Serialisasi & deserialisasi JSON (.dmps) menjaga seluruh gaya
+        let json = serde_json::to_string(&doc.layers[0]).expect("serialisasi layer harus sukses");
+        let parsed: Layer = serde_json::from_str(&json).expect("deserialisasi layer harus sukses");
+        assert_eq!(parsed.style, custom);
+
+        // Undo mengembalikan ke gaya netral, Redo mengembalikan gaya penuh
+        assert_eq!(manager.undo(&mut doc), Some("cmd.set_layer_style"));
+        assert!(!doc.layers[0].style.has_active_effects());
+        assert!(!doc.layers[1].style.has_active_effects());
+
+        assert_eq!(manager.redo(&mut doc), Some("cmd.set_layer_style"));
+        assert_eq!(doc.layers[0].style, custom);
+        assert_eq!(doc.layers[1].style, custom);
     }
 }

@@ -17,8 +17,10 @@ use egui_phosphor::regular as icons;
 use crate::core::color::ColorAdjustments;
 use crate::core::crop::CropRect;
 use crate::core::document::{
-    Document, DocumentSettings, Layer, LayerKind, MarginsMm, Orientation, PaperPreset,
+    Document, DocumentSettings, Layer, LayerKind, LayerLabelColor, MarginsMm, Orientation,
+    PaperPreset,
 };
+use crate::core::effects::LayerStyle;
 use crate::core::i18n::{Language, current_language, tr};
 use crate::core::layout::{AutoLayoutOptions, compute_grid_repeat_positions, max_grid_capacity};
 use crate::core::polaroid::{PolaroidFrame, PolaroidPreset};
@@ -168,14 +170,22 @@ impl StudioTemplateId {
         let area = doc.printable_area_mm();
 
         match self {
-            Self::PasFoto3x4A4 => add_grid_placeholders(&mut doc, "3×4 cm", 30.0, 40.0, 3.0, 0),
-            Self::PasFoto4x6A4 => add_grid_placeholders(&mut doc, "4×6 cm", 40.0, 60.0, 3.0, 0),
-            Self::PasFoto2x3A4 => add_grid_placeholders(&mut doc, "2×3 cm", 20.0, 30.0, 3.0, 0),
-            Self::Foto3RA4 => add_grid_placeholders(&mut doc, "3R", 89.0, 127.0, 4.0, 0),
-            Self::Poster8RPlusA3 => add_grid_placeholders(&mut doc, "8R+", 203.0, 305.0, 8.0, 0),
+            Self::PasFoto3x4A4 => {
+                add_grid_placeholders(&mut doc, "3×4 cm", 30.0, 40.0, 3.0, 0, false);
+            }
+            Self::PasFoto4x6A4 => {
+                add_grid_placeholders(&mut doc, "4×6 cm", 40.0, 60.0, 3.0, 0, false);
+            }
+            Self::PasFoto2x3A4 => {
+                add_grid_placeholders(&mut doc, "2×3 cm", 20.0, 30.0, 3.0, 0, false);
+            }
+            Self::Foto3RA4 => add_grid_placeholders(&mut doc, "3R", 89.0, 127.0, 4.0, 0, true),
+            Self::Poster8RPlusA3 => {
+                add_grid_placeholders(&mut doc, "8R+", 203.0, 305.0, 8.0, 0, true);
+            }
             Self::Foto4RA4 => {
                 // 2 slot 4R (102×152 mm) diputar 90° kanan -> 152×102 mm agar muat lega di A4 Potret
-                add_grid_placeholders(&mut doc, "4R", 152.0, 102.0, 8.0, 1);
+                add_grid_placeholders(&mut doc, "4R", 152.0, 102.0, 8.0, 1, true);
             }
             Self::Polaroid2RA4 => {
                 add_grid_polaroids(&mut doc, PolaroidPreset::Polaroid2R, 4.0);
@@ -190,17 +200,17 @@ impl StudioTemplateId {
                 add_grid_polaroids(&mut doc, PolaroidPreset::PolaroidClassic, 6.0);
             }
             Self::PasFotoPaketCampurA4 => {
+                // Semua baris rata atas & rata kiri mulai tepat dari pojok kiri-atas margin
+                let gap = 3.0;
+                let mut y = area.y;
+
                 // Baris 1: 4 slot 4×6 cm (40×60 mm)
-                let gap = 4.0;
-                let mut y = area.y + 4.0;
-                let row1_w = 4.0 * 40.0 + 3.0 * gap;
-                let x1 = area.x + (area.width - row1_w) * 0.5;
                 for i in 0..4 {
                     push_placeholder(
                         &mut doc,
                         format!("Slot 4×6 cm #{}", i + 1),
                         "4×6 cm",
-                        x1 + i as f64 * (40.0 + gap),
+                        area.x + i as f64 * (40.0 + gap),
                         y,
                         40.0,
                         60.0,
@@ -209,15 +219,13 @@ impl StudioTemplateId {
                 }
 
                 // Baris 2: 6 slot 3×4 cm (30×40 mm)
-                y += 60.0 + 8.0;
-                let row2_w = 6.0 * 30.0 + 5.0 * gap;
-                let x2 = area.x + (area.width - row2_w) * 0.5;
+                y += 60.0 + gap;
                 for i in 0..6 {
                     push_placeholder(
                         &mut doc,
                         format!("Slot 3×4 cm #{}", i + 1),
                         "3×4 cm",
-                        x2 + i as f64 * (30.0 + gap),
+                        area.x + i as f64 * (30.0 + gap),
                         y,
                         30.0,
                         40.0,
@@ -226,15 +234,13 @@ impl StudioTemplateId {
                 }
 
                 // Baris 3: 8 slot 2×3 cm (20×30 mm)
-                y += 40.0 + 8.0;
-                let row3_w = 8.0 * 20.0 + 7.0 * gap;
-                let x3 = area.x + (area.width - row3_w) * 0.5;
+                y += 40.0 + gap;
                 for i in 0..8 {
                     push_placeholder(
                         &mut doc,
                         format!("Slot 2×3 cm #{}", i + 1),
                         "2×3 cm",
-                        x3 + i as f64 * (20.0 + gap),
+                        area.x + i as f64 * (20.0 + gap),
                         y,
                         20.0,
                         30.0,
@@ -248,6 +254,7 @@ impl StudioTemplateId {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_grid_placeholders(
     doc: &mut Document,
     label: &str,
@@ -255,6 +262,7 @@ fn add_grid_placeholders(
     slot_h: f64,
     gap_mm: f64,
     rotation_quarter: u8,
+    center_in_printable_area: bool,
 ) {
     let area = doc.printable_area_mm();
     let (_, _, max_total) = max_grid_capacity(slot_w, slot_h, area, gap_mm);
@@ -265,7 +273,7 @@ fn add_grid_placeholders(
         area,
         AutoLayoutOptions {
             gap_mm,
-            center_in_printable_area: true,
+            center_in_printable_area,
         },
     );
     for (idx, (x, y)) in positions.into_iter().enumerate() {
@@ -319,6 +327,8 @@ fn add_grid_polaroids(doc: &mut Document, preset: PolaroidPreset, gap_mm: f64) {
             flip_h: false,
             flip_v: false,
             polaroid: Some(frame.clone()),
+            label_color: LayerLabelColor::None,
+            style: LayerStyle::default(),
         });
     }
 }
@@ -354,6 +364,8 @@ fn push_placeholder(
         flip_h: false,
         flip_v: false,
         polaroid: None,
+        label_color: LayerLabelColor::None,
+        style: LayerStyle::default(),
     });
 }
 
@@ -1514,5 +1526,46 @@ mod tests {
                 .len(),
             4
         );
+    }
+
+    #[test]
+    fn template_pas_foto_mulai_rata_atas_rata_kiri_tepat_di_margin() {
+        let pas_foto_templates = [
+            StudioTemplateId::PasFoto2x3A4,
+            StudioTemplateId::PasFoto3x4A4,
+            StudioTemplateId::PasFoto4x6A4,
+            StudioTemplateId::PasFotoPaketCampurA4,
+        ];
+
+        for tpl in pas_foto_templates {
+            let doc = tpl.build_document();
+            let area = doc.printable_area_mm();
+            let first = &doc.layers[0];
+            assert!(
+                (first.x_mm - area.x).abs() < 1e-6 && (first.y_mm - area.y).abs() < 1e-6,
+                "Slot pertama {:?} harus mulai tepat di pojok kiri-atas margin ({}, {}), dapat ({}, {})",
+                tpl,
+                area.x,
+                area.y,
+                first.x_mm,
+                first.y_mm
+            );
+            for layer in &doc.layers {
+                assert!(layer.x_mm >= area.x - 1e-6);
+                assert!(layer.y_mm >= area.y - 1e-6);
+                assert!(layer.x_mm + layer.width_mm <= area.x + area.width + 1e-6);
+                assert!(layer.y_mm + layer.height_mm <= area.y + area.height + 1e-6);
+            }
+        }
+
+        // Pastikan ketiga baris di Paket Pas Foto Campur lurus rata kiri dengan jarak baris 3 mm
+        let campur = StudioTemplateId::PasFotoPaketCampurA4.build_document();
+        let area = campur.printable_area_mm();
+        assert_eq!(campur.layers.len(), 18);
+        assert!((campur.layers[0].x_mm - area.x).abs() < 1e-6);
+        assert!((campur.layers[4].x_mm - area.x).abs() < 1e-6);
+        assert!((campur.layers[10].x_mm - area.x).abs() < 1e-6);
+        assert!((campur.layers[4].y_mm - (area.y + 60.0 + 3.0)).abs() < 1e-6);
+        assert!((campur.layers[10].y_mm - (area.y + 60.0 + 3.0 + 40.0 + 3.0)).abs() < 1e-6);
     }
 }

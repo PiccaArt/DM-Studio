@@ -9,7 +9,7 @@ use egui_phosphor::regular as icons;
 
 use crate::core::command::CommandManager;
 use crate::core::document::{
-    CutMarksStyle, Document, Layer, LayerId, LayerSelectMode, PaperPreset,
+    CutMarksStyle, Document, Layer, LayerId, LayerLabelColor, LayerSelectMode, PaperPreset,
 };
 use crate::core::i18n::{Language, current_language, tr};
 use crate::core::layout::LayerAlignment;
@@ -56,6 +56,15 @@ pub enum PanelEvent {
     OpenPlaceholderDialog,
     OpenPolaroidAddDialog,
     OpenPolaroidEditSelected,
+    OpenBlendingOptions(LayerId),
+    OpenBlendingOptionsSelected,
+    CopyLayerStyle(LayerId),
+    PasteLayerStyle(Vec<LayerId>),
+    ClearLayerStyle(Vec<LayerId>),
+    SetLayersLabelColor {
+        layer_ids: Vec<LayerId>,
+        color: LayerLabelColor,
+    },
     FillPlaceholderFromFile(LayerId),
     ClearLayerToPlaceholder(LayerId),
     OpenExportPdfDialog,
@@ -1346,6 +1355,7 @@ pub fn show_layer_box_contents(
     textures: &HashMap<TextureCacheKey, TextureHandle>,
     selected_layers: &[LayerId],
     color_session: Option<&ColorSessionState>,
+    has_copied_style: bool,
     rename_draft: &mut Option<(LayerId, String)>,
     layer_drag: &mut Option<LayerDragState>,
 ) -> PanelEvent {
@@ -1499,9 +1509,9 @@ pub fn show_layer_box_contents(
                                                 .frame(false),
                                             )
                                             .on_hover_text(if layer.visible {
-                                                "Sembunyikan layer"
+                                                tr("panel.layer.hide")
                                             } else {
-                                                "Tampilkan layer"
+                                                tr("panel.layer.show")
                                             });
                                         eye_rect = eye_resp.rect;
                                         if eye_resp.clicked() {
@@ -1640,7 +1650,13 @@ pub fn show_layer_box_contents(
                                             format!("{dim_text}{extra}")
                                         };
 
-                                        let mid_w = (ui.available_width() - 24.0).max(40.0);
+                                        let right_reserve = if layer.style.has_active_effects() {
+                                            46.0
+                                        } else {
+                                            24.0
+                                        };
+                                        let mid_w =
+                                            (ui.available_width() - right_reserve).max(40.0);
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(mid_w, 30.0),
                                             egui::Layout::top_down(egui::Align::LEFT),
@@ -1706,14 +1722,81 @@ pub fn show_layer_box_contents(
                                                         locked: !layer.locked,
                                                     };
                                                 }
+                                                if layer.style.has_active_effects() {
+                                                    let fx_resp = ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("fx")
+                                                                    .size(10.5)
+                                                                    .strong()
+                                                                    .italics()
+                                                                    .color(theme::accent_amber()),
+                                                            )
+                                                            .fill(
+                                                                theme::palette().accent_amber_soft,
+                                                            )
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0,
+                                                                theme::accent_amber_border(),
+                                                            ))
+                                                            .corner_radius(
+                                                                egui::CornerRadius::same(3),
+                                                            )
+                                                            .min_size(Vec2::new(20.0, 17.0)),
+                                                        )
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        )
+                                                        .on_hover_text(tr(
+                                                            "layer.ctx.blending_options",
+                                                        ));
+                                                    lock_rect = fx_resp.rect;
+                                                    if fx_resp.clicked() {
+                                                        event = PanelEvent::OpenBlendingOptions(
+                                                            layer.id,
+                                                        );
+                                                    }
+                                                }
                                             },
                                         );
                                     });
                                 });
 
+                            // Penanda warna label layer bergaya Photoshop di tepi kiri kartu (area kolom mata)
+                            let card_rect = frame_resp.response.rect;
+                            if let Some(swatch) = theme::layer_label_swatch(layer.label_color) {
+                                let bar_r = egui::Rect::from_min_max(
+                                    egui::Pos2::new(card_rect.min.x + 1.0, card_rect.min.y + 1.5),
+                                    egui::Pos2::new(card_rect.min.x + 4.5, card_rect.max.y - 1.5),
+                                );
+                                let cr = theme::CONTROL_RADIUS.saturating_sub(1);
+                                ui.painter().rect_filled(
+                                    bar_r,
+                                    egui::CornerRadius {
+                                        nw: cr,
+                                        sw: cr,
+                                        ne: 1,
+                                        se: 1,
+                                    },
+                                    swatch,
+                                );
+                                if let Some(tint) = theme::layer_label_tint(layer.label_color) {
+                                    let eye_tint_r = egui::Rect::from_min_max(
+                                        egui::Pos2::new(
+                                            card_rect.min.x + 4.5,
+                                            card_rect.min.y + 1.5,
+                                        ),
+                                        egui::Pos2::new(
+                                            (eye_rect.max.x + 3.0).min(card_rect.max.x - 1.5),
+                                            card_rect.max.y - 1.5,
+                                        ),
+                                    );
+                                    ui.painter().rect_filled(eye_tint_r, 0.0, tint);
+                                }
+                            }
+
                             // Satu area interaksi PENUH mencakup seluruh kartu layer (dari kanan ikon Mata
                             // sampai kiri ikon Gembok, tinggi penuh atas-bawah) tanpa area mati!
-                            let card_rect = frame_resp.response.rect;
                             let drag_zone = egui::Rect::from_min_max(
                                 egui::Pos2::new(
                                     (eye_rect.max.x + 2.0).min(card_rect.max.x),
@@ -1732,6 +1815,48 @@ pub fn show_layer_box_contents(
                             if document.layers.len() > 1 && !drag_is_active {
                                 card_resp = card_resp.on_hover_cursor(egui::CursorIcon::Grab);
                             }
+
+                            // Klik kanan pada layer yang belum terpilih otomatis memilihnya dulu (ala Photoshop)
+                            if card_resp.secondary_clicked() && !is_selected {
+                                *layer_drag = None;
+                                event = PanelEvent::SelectLayer {
+                                    layer_id: layer.id,
+                                    mode: LayerSelectMode::Single,
+                                };
+                            }
+
+                            // Menu klik kanan Panel Layer ala Photoshop: Blending Options, Duplikat, Hapus, & Warna Label
+                            let menu_target_ids: Vec<LayerId> = if is_selected {
+                                selected_layers.to_vec()
+                            } else {
+                                vec![layer.id]
+                            };
+                            let menu_header = if menu_target_ids.len() > 1 {
+                                format!("{} {}", menu_target_ids.len(), tr("opt.selected_count"))
+                            } else {
+                                layer.name.clone()
+                            };
+                            let active_label_color = common_label_color(document, &menu_target_ids);
+                            let primary_has_style = layer.style.has_active_effects();
+                            let any_target_has_style = menu_target_ids.iter().any(|id| {
+                                document
+                                    .layer_by_id(*id)
+                                    .is_some_and(|l| l.style.has_active_effects())
+                            });
+                            card_resp.context_menu(|ui| {
+                                if let Some(ctx_ev) = show_layer_context_menu(
+                                    ui,
+                                    layer.id,
+                                    &menu_target_ids,
+                                    &menu_header,
+                                    active_label_color,
+                                    primary_has_style,
+                                    has_copied_style,
+                                    any_target_has_style,
+                                ) {
+                                    event = ctx_ev;
+                                }
+                            });
 
                             // Mulai sesi seret urutan saat mouse kiri ditekan di area mana saja pada kartu layer
                             if document.layers.len() > 1
@@ -2111,6 +2236,313 @@ pub fn show_layer_box_contents(
     );
 
     event
+}
+
+/// Mengembalikan warna label yang sama pada seluruh `target_ids`, atau `None` jika campuran.
+fn common_label_color(document: &Document, target_ids: &[LayerId]) -> Option<LayerLabelColor> {
+    let mut iter = target_ids
+        .iter()
+        .filter_map(|id| document.layer_by_id(*id))
+        .map(|l| l.label_color);
+    let first = iter.next()?;
+    if iter.all(|c| c == first) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+/// Menu klik kanan ringkas pada kartu Panel Layer bergaya Photoshop:
+/// **Blending Options...**, **Duplikat / Hapus Layer**, **Copy/Paste/Clear Layer Style**,
+/// dan **Grid 2×4 Warna Label Layer**.
+#[allow(clippy::too_many_arguments)]
+fn show_layer_context_menu(
+    ui: &mut egui::Ui,
+    primary_id: LayerId,
+    target_ids: &[LayerId],
+    header_title: &str,
+    active_color: Option<LayerLabelColor>,
+    primary_has_style: bool,
+    has_copied_style: bool,
+    any_target_has_style: bool,
+) -> Option<PanelEvent> {
+    const MENU_W: f32 = 204.0;
+    let mut chosen = None;
+
+    ui.set_width(MENU_W);
+    ui.set_max_width(MENU_W);
+    ui.spacing_mut().item_spacing.y = 2.0;
+
+    ui.add_sized(
+        Vec2::new(MENU_W, 16.0),
+        egui::Label::new(
+            RichText::new(header_title)
+                .size(10.5)
+                .strong()
+                .color(theme::text_secondary()),
+        )
+        .truncate(),
+    );
+    ui.add_space(1.0);
+
+    if layer_ctx_action_row(
+        ui,
+        MENU_W,
+        icons::SLIDERS_HORIZONTAL,
+        theme::accent_amber(),
+        &tr("layer.ctx.blending_options"),
+        None,
+        true,
+    ) {
+        chosen = Some(PanelEvent::OpenBlendingOptions(primary_id));
+    }
+
+    ui.separator();
+
+    let is_multi = target_ids.len() > 1;
+    let dup_label = if is_multi {
+        tr("menu.edit.duplicate_multi")
+    } else {
+        tr("menu.edit.duplicate")
+    };
+    if layer_ctx_action_row(
+        ui,
+        MENU_W,
+        icons::STACK_PLUS,
+        theme::text_primary(),
+        &dup_label,
+        Some(ShortcutAction::DuplicateLayer.label()),
+        true,
+    ) {
+        chosen = Some(PanelEvent::DuplicateSelectedLayers);
+    }
+
+    let del_label = if is_multi {
+        tr("menu.edit.delete_multi")
+    } else {
+        tr("menu.edit.delete")
+    };
+    if layer_ctx_action_row(
+        ui,
+        MENU_W,
+        icons::TRASH,
+        theme::icon_coral(),
+        &del_label,
+        Some(ShortcutAction::DeleteLayer.label()),
+        true,
+    ) {
+        chosen = Some(PanelEvent::DeleteSelectedLayers);
+    }
+
+    ui.separator();
+
+    if layer_ctx_action_row(
+        ui,
+        MENU_W,
+        icons::COPY,
+        theme::text_secondary(),
+        &tr("layer.ctx.copy_style"),
+        None,
+        primary_has_style,
+    ) {
+        chosen = Some(PanelEvent::CopyLayerStyle(primary_id));
+    }
+    if layer_ctx_action_row(
+        ui,
+        MENU_W,
+        icons::CLIPBOARD,
+        theme::text_secondary(),
+        &tr("layer.ctx.paste_style"),
+        None,
+        has_copied_style,
+    ) {
+        chosen = Some(PanelEvent::PasteLayerStyle(target_ids.to_vec()));
+    }
+    if layer_ctx_action_row(
+        ui,
+        MENU_W,
+        icons::ERASER,
+        theme::text_secondary(),
+        &tr("layer.ctx.clear_style"),
+        None,
+        any_target_has_style,
+    ) {
+        chosen = Some(PanelEvent::ClearLayerStyle(target_ids.to_vec()));
+    }
+
+    ui.separator();
+
+    // Grid ringkas 2 kolom × 4 baris untuk 8 warna label layer ala Photoshop
+    let gap = 4.0;
+    let cell_w = ((MENU_W - gap) * 0.5).floor();
+    for pair in LayerLabelColor::ALL.chunks(2) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &color in pair {
+                let is_active = active_color == Some(color);
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(cell_w, 22.0), egui::Sense::click());
+                let hovered = resp.hovered();
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+
+                let bg = if is_active {
+                    theme::accent_amber_fill()
+                } else if hovered {
+                    theme::bg_control_hover()
+                } else {
+                    Color32::TRANSPARENT
+                };
+                if bg != Color32::TRANSPARENT {
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::same(theme::CONTROL_RADIUS),
+                        bg,
+                    );
+                }
+                if is_active {
+                    ui.painter().rect_stroke(
+                        rect,
+                        egui::CornerRadius::same(theme::CONTROL_RADIUS),
+                        egui::Stroke::new(1.0, theme::accent_amber_border()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+
+                let swatch_rect = egui::Rect::from_center_size(
+                    egui::Pos2::new(rect.min.x + 11.0, rect.center().y),
+                    Vec2::splat(10.0),
+                );
+                if let Some(swatch) = theme::layer_label_swatch(color) {
+                    ui.painter()
+                        .rect_filled(swatch_rect, egui::CornerRadius::same(2), swatch);
+                    ui.painter().rect_stroke(
+                        swatch_rect,
+                        egui::CornerRadius::same(2),
+                        egui::Stroke::new(1.0, Color32::from_black_alpha(60)),
+                        egui::StrokeKind::Inside,
+                    );
+                } else {
+                    ui.painter().rect_stroke(
+                        swatch_rect,
+                        egui::CornerRadius::same(2),
+                        egui::Stroke::new(1.0, theme::border_strong()),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().line_segment(
+                        [
+                            egui::Pos2::new(swatch_rect.min.x + 2.0, swatch_rect.max.y - 2.0),
+                            egui::Pos2::new(swatch_rect.max.x - 2.0, swatch_rect.min.y + 2.0),
+                        ],
+                        egui::Stroke::new(1.0, theme::text_muted()),
+                    );
+                }
+
+                let text_clip = egui::Rect::from_min_max(
+                    egui::Pos2::new(swatch_rect.max.x + 6.0, rect.min.y),
+                    egui::Pos2::new(rect.max.x - 4.0, rect.max.y),
+                );
+                ui.painter().with_clip_rect(text_clip).text(
+                    egui::Pos2::new(text_clip.min.x, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    tr(color.label_key()),
+                    egui::FontId::proportional(11.5),
+                    if is_active || hovered {
+                        theme::text_primary()
+                    } else {
+                        theme::text_secondary()
+                    },
+                );
+
+                if resp.clicked() {
+                    chosen = Some(PanelEvent::SetLayersLabelColor {
+                        layer_ids: target_ids.to_vec(),
+                        color,
+                    });
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    chosen
+}
+
+/// Baris aksi ringkas & presisi di dalam menu klik kanan Panel Layer.
+fn layer_ctx_action_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    icon: &str,
+    icon_color: Color32,
+    label: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+) -> bool {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(theme::CONTROL_RADIUS),
+            theme::bg_control_hover(),
+        );
+    }
+
+    let p = ui.painter();
+    p.text(
+        egui::Pos2::new(rect.min.x + 12.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::proportional(13.0),
+        if enabled {
+            icon_color
+        } else {
+            theme::icon_disabled()
+        },
+    );
+    let label_max_x = if shortcut.is_some() {
+        rect.max.x - 46.0
+    } else {
+        rect.max.x - 6.0
+    };
+    let label_clip = egui::Rect::from_min_max(
+        egui::Pos2::new(rect.min.x + 25.0, rect.min.y),
+        egui::Pos2::new(label_max_x, rect.max.y),
+    );
+    p.with_clip_rect(label_clip).text(
+        egui::Pos2::new(label_clip.min.x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        if enabled {
+            theme::text_primary()
+        } else {
+            theme::text_muted()
+        },
+    );
+    if let Some(sc) = shortcut {
+        p.text(
+            egui::Pos2::new(rect.max.x - 6.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            sc,
+            egui::FontId::proportional(11.0),
+            theme::text_muted(),
+        );
+    }
+
+    if enabled && resp.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
 }
 
 /// Merender status bar di bagian bawah jendela.

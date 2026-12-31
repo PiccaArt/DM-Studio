@@ -20,6 +20,7 @@ use crate::core::document::{
     GuideSnapTarget, Layer, LayerId, LayerKind, LayerSelectMode, MIN_LAYER_MM,
     snap_guide_position_mm, snap_rect_to_guides_mm,
 };
+use crate::core::effects::{LayerStyle, StrokePosition};
 use crate::core::i18n::tr;
 use crate::core::image_asset::ImageAssetId;
 use crate::core::polaroid::{POLAROID_OUTER_BORDER_MM, POLAROID_OUTER_BORDER_RGBA, PolaroidFrame};
@@ -284,6 +285,9 @@ pub struct TextSessionState {
     pub editing_layer_id: Option<LayerId>,
     pub x_mm: f64,
     pub y_mm: f64,
+    /// Ukuran kotak nyata hasil pengukuran font asli di kanvas (agar kotak seleksi pas tanpa meluber).
+    pub measured_width_mm: Option<f64>,
+    pub measured_height_mm: Option<f64>,
     pub data: TextLayerData,
     pub focus_requested: bool,
 }
@@ -298,6 +302,8 @@ impl TextSessionState {
             editing_layer_id: None,
             x_mm,
             y_mm,
+            measured_width_mm: None,
+            measured_height_mm: None,
             data,
             focus_requested: true,
         }
@@ -310,6 +316,8 @@ impl TextSessionState {
             editing_layer_id: Some(layer.id),
             x_mm: layer.x_mm,
             y_mm: layer.y_mm,
+            measured_width_mm: Some(layer.width_mm),
+            measured_height_mm: Some(layer.height_mm),
             data: data.clone(),
             focus_requested: true,
         }
@@ -792,6 +800,7 @@ impl CanvasView {
         crop_session: &mut Option<CropSessionState>,
         color_session: Option<&ColorSessionState>,
         text_session: &mut Option<TextSessionState>,
+        style_preview: Option<(&[LayerId], LayerStyle)>,
         active_tool: Tool,
         temp_pan_active: bool,
         files_being_dragged: bool,
@@ -1689,6 +1698,22 @@ impl CanvasView {
 
                 let (lx, ly, lw, lh) = self.effective_layer_rect_mm(layer, free_transform.as_ref());
                 let layer_screen = Self::mm_rect_to_screen(paper_rect, pt_per_mm, lx, ly, lw, lh);
+                let eff_style = style_preview
+                    .filter(|(ids, _)| ids.contains(&layer.id))
+                    .map_or(layer.style, |(_, st)| st);
+
+                // Efek bawah kotak (Drop Shadow & Outer Glow persegi) hanya untuk Foto/Placeholder;
+                // untuk Layer Teks, seluruh efek Blending Options digambar mengikuti bentuk huruf!
+                if !layer.is_text() {
+                    draw_layer_style_underlay(
+                        &paper_painter,
+                        layer_screen,
+                        &eff_style,
+                        pt_per_mm,
+                        lw,
+                        lh,
+                    );
+                }
 
                 // Jika layer memiliki bingkai Polaroid: gambar kertas Polaroid terlebih dahulu,
                 // lalu arahkan foto / Placeholder ke jendela foto bagian dalam!
@@ -1706,11 +1731,17 @@ impl CanvasView {
                         (layer_screen, lw, lh)
                     };
 
+                let img_corner_px = if layer.polaroid.is_some() {
+                    0.0
+                } else {
+                    (eff_style.clamped_corner_radius_mm(lw, lh) as f32 * pt_per_mm).max(0.0)
+                };
+
                 match &layer.kind {
                     LayerKind::Image { asset_id } => {
                         let eff_color = effective_layer_color(layer, color_session);
                         if let Some(tex) = lookup_layer_texture(textures, *asset_id, eff_color) {
-                            draw_transformed_image(
+                            draw_transformed_image_styled(
                                 &paper_painter,
                                 tex.id(),
                                 content_screen,
@@ -1718,11 +1749,13 @@ impl CanvasView {
                                 layer.rotation_quarter,
                                 layer.flip_h,
                                 layer.flip_v,
+                                eff_style.opacity,
+                                img_corner_px,
                             );
                         } else {
                             paper_painter.rect_filled(
                                 content_screen,
-                                0.0,
+                                img_corner_px,
                                 Color32::from_rgb(225, 228, 235),
                             );
                             paper_painter.text(
@@ -1745,23 +1778,24 @@ impl CanvasView {
                             paper_painter.rect_filled(
                                 layer_screen,
                                 0.0,
-                                Color32::from_rgba_unmultiplied(245, 158, 11, 45),
+                                Color32::from_rgba_unmultiplied(74, 158, 255, 48),
                             );
                             paper_painter.rect_stroke(
                                 layer_screen,
                                 0.0,
-                                Stroke::new(2.2, theme::accent_amber()),
+                                Stroke::new(2.2, theme::icon_sky()),
                                 egui::StrokeKind::Inside,
                             );
                         }
                     }
                     LayerKind::Text(text_data) => {
-                        draw_text_layer(
+                        draw_text_layer_styled(
                             ui.ctx(),
                             &paper_painter,
                             layer_screen,
                             text_data,
                             pt_per_mm,
+                            &eff_style,
                         );
                     }
                     LayerKind::Placeholder { preset_label } => {
@@ -1786,6 +1820,20 @@ impl CanvasView {
                         frame.caption_rect_mm(lx, ly, lw, lh, layer.rotation_quarter);
                     let cap_screen = Self::mm_rect_to_screen(paper_rect, pt_per_mm, cx, cy, cw, ch);
                     draw_polaroid_caption(ui.ctx(), &paper_painter, cap_screen, frame, pt_per_mm);
+                }
+
+                // Efek atas kotak (Color Overlay & Stroke persegi) hanya untuk Foto/Placeholder;
+                // untuk Layer Teks, Stroke & Color Overlay sudah digambar langsung pada kontur huruf!
+                if !layer.is_text() {
+                    draw_layer_style_overlay(
+                        &paper_painter,
+                        layer_screen,
+                        &eff_style,
+                        pt_per_mm,
+                        lw,
+                        lh,
+                        false,
+                    );
                 }
             }
 
@@ -2403,8 +2451,7 @@ impl CanvasView {
                 TextAlign::Right => Align2::RIGHT_TOP,
             };
 
-            // Ukur lebar piksel NYATA dari baris terpanjang memakai font asli agar teks
-            // tidak pernah terpotong/melipat paksa ke bawah ("Lor / em / ipsu / m") di zoom mana pun!
+            // Ukur lebar piksel NYATA dari baris terpanjang memakai font asli.
             let max_line_px: f32 = ui.fonts_mut(|fonts| {
                 ts.data
                     .content
@@ -2419,10 +2466,29 @@ impl CanvasView {
                     .fold(0.0_f32, f32::max)
             });
             let line_count = ts.data.content.split('\n').count().max(1);
-            let box_w_px = (max_line_px + font_px * 1.1 + 18.0)
-                .max(font_px * 4.0)
-                .max(64.0);
-            let box_h_px = (line_count as f32 * font_px * 1.32).max(font_px * 1.35);
+            let row_h_px = ui
+                .fonts_mut(|f| f.row_height(&live_font))
+                .max(font_px * 1.15);
+            let box_w_px = (max_line_px + 12.0).max(font_px * 1.5).max(32.0);
+            let box_h_px = (line_count as f32 * row_h_px).max(row_h_px);
+
+            // Jaga titik jangkar visual tetap diam saat mengetik (ala Photoshop Point Text):
+            // Center tetap melebar simetris dari tengah, Right tetap rata kanan, Left tetap rata kiri!
+            if pt_per_mm > 0.01 {
+                let new_w_mm = f64::from(box_w_px / pt_per_mm).max(MIN_LAYER_MM);
+                if let Some(prev_w_mm) = ts.measured_width_mm {
+                    let dw = new_w_mm - prev_w_mm;
+                    if dw.abs() > 1e-4 {
+                        match ts.data.alignment {
+                            TextAlign::Left => {}
+                            TextAlign::Center => ts.x_mm -= dw * 0.5,
+                            TextAlign::Right => ts.x_mm -= dw,
+                        }
+                    }
+                }
+                ts.measured_width_mm = Some(new_w_mm);
+                ts.measured_height_mm = Some(f64::from(box_h_px / pt_per_mm).max(MIN_LAYER_MM));
+            }
 
             let anchor_pos = Pos2::new(
                 paper_rect.min.x + ts.x_mm as f32 * pt_per_mm,
@@ -2431,14 +2497,33 @@ impl CanvasView {
             let mut actual_edit_rect =
                 Rect::from_min_size(anchor_pos, Vec2::new(box_w_px, box_h_px));
 
+            // Layouter tanpa auto-wrap agar TextEdit TIDAK pernah melipat 1 frame (penyebab ghost/loncat!)
+            let layouter_font = live_font.clone();
+            let layouter_col = text_col;
+            let layouter_align = match ts.data.alignment {
+                TextAlign::Left => egui::Align::LEFT,
+                TextAlign::Center => egui::Align::Center,
+                TextAlign::Right => egui::Align::RIGHT,
+            };
+            let mut no_wrap_layouter =
+                move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
+                    let mut job = egui::text::LayoutJob::simple(
+                        buf.as_str().to_owned(),
+                        layouter_font.clone(),
+                        layouter_col,
+                        f32::INFINITY,
+                    );
+                    job.halign = layouter_align;
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+
             // Kotak ketik transparan tepat di atas kertas memakai font, ukuran, warna, & perataan asli!
             egui::Area::new(egui::Id::unique("canvas_inline_text_editor"))
                 .fixed_pos(anchor_pos)
                 .constrain(false)
-                .default_width(box_w_px)
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
-                    ui.set_min_width(box_w_px);
+                    ui.set_min_size(Vec2::new(box_w_px, box_h_px));
                     ui.set_width(box_w_px);
                     ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
                     ui.visuals_mut().selection.bg_fill =
@@ -2456,9 +2541,16 @@ impl CanvasView {
                         .margin(egui::Margin::ZERO)
                         .desired_width(box_w_px)
                         .desired_rows(line_count)
+                        .layouter(&mut no_wrap_layouter)
                         .show(ui);
 
                     actual_edit_rect = output.response.rect;
+                    if pt_per_mm > 0.01 {
+                        ts.measured_height_mm = Some(
+                            f64::from(actual_edit_rect.height().max(box_h_px) / pt_per_mm)
+                                .max(MIN_LAYER_MM),
+                        );
+                    }
 
                     if ts.focus_requested {
                         output.response.request_focus();
@@ -2811,8 +2903,8 @@ impl CanvasView {
                 );
                 canvas_painter.rect_filled(
                     banner_rect,
-                    8.0,
-                    Color32::from_rgba_unmultiplied(18, 20, 26, 235),
+                    f32::from(theme::CARD_RADIUS),
+                    Color32::from_rgba_unmultiplied(28, 28, 28, 240),
                 );
                 canvas_painter.rect_stroke(
                     banner_rect,
@@ -2857,8 +2949,8 @@ impl CanvasView {
                 let badge = Rect::from_center_size(canvas_rect.center(), Vec2::new(340.0, 70.0));
                 canvas_painter.rect_filled(
                     badge,
-                    8.0,
-                    Color32::from_rgba_unmultiplied(20, 22, 28, 235),
+                    f32::from(theme::CARD_RADIUS),
+                    Color32::from_rgba_unmultiplied(28, 28, 28, 240),
                 );
                 canvas_painter.rect_stroke(
                     badge,
@@ -3286,33 +3378,340 @@ pub fn draw_polaroid_caption(
 }
 
 /// Menggambar satu Layer Teks ke kanvas sesuai ukuran tipografi (pt -> mm -> layar),
-/// keluarga font, gaya tebal/miring, warna, dan perataan.
-fn draw_text_layer(
+/// keluarga font, gaya tebal/miring, warna, perataan, serta seluruh efek **Blending Options**
+/// yang mengikuti **bentuk kontur huruf** ala Photoshop (Drop Shadow, Outer Glow, Stroke, Color Overlay, Opacity).
+pub fn draw_text_layer_styled(
     ctx: &egui::Context,
     painter: &egui::Painter,
     rect: Rect,
     text: &TextLayerData,
     pt_per_mm: f32,
+    style: &LayerStyle,
 ) {
     let font_size_mm = pt_to_mm(f64::from(text.font_size_pt)) as f32;
     let font_size_screen = (font_size_mm * pt_per_mm).max(4.0);
     let font_id = text_font_id(ctx, &text.font_family, &text.font_style, font_size_screen);
-    let color =
-        Color32::from_rgba_unmultiplied(text.color[0], text.color[1], text.color[2], text.color[3]);
 
-    let line_height = font_size_screen * 1.32;
-    let pad_x = (font_size_screen * 0.2).min(rect.width() * 0.1);
-    let pad_y = (font_size_screen * 0.15).min(rect.height() * 0.1);
+    let eff_rgba = style.effective_text_rgba(text.color);
+    let fill_color =
+        Color32::from_rgba_unmultiplied(eff_rgba[0], eff_rgba[1], eff_rgba[2], eff_rgba[3]);
 
+    // Samakan persis dengan metrik `TextEdit` inline agar posisi teks tidak pernah melompat saat konfirmasi!
+    let line_height = ctx
+        .fonts_mut(|f| f.row_height(&font_id))
+        .max(font_size_screen * 1.15);
     let (anchor_x, align2) = match text.alignment {
-        TextAlign::Left => (rect.min.x + pad_x, Align2::LEFT_TOP),
+        TextAlign::Left => (rect.min.x, Align2::LEFT_TOP),
         TextAlign::Center => (rect.center().x, Align2::CENTER_TOP),
-        TextAlign::Right => (rect.max.x - pad_x, Align2::RIGHT_TOP),
+        TextAlign::Right => (rect.max.x, Align2::RIGHT_TOP),
     };
 
-    for (idx, line) in text.content.lines().enumerate() {
-        let y = rect.min.y + pad_y + idx as f32 * line_height;
-        painter.text(Pos2::new(anchor_x, y), align2, line, font_id.clone(), color);
+    let lines: Vec<(usize, &str)> = text
+        .content
+        .split('\n')
+        .enumerate()
+        .filter(|(_, line)| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+
+    let draw_lines_at = |offset: Vec2, color: Color32| {
+        if color.a() == 0 {
+            return;
+        }
+        for &(idx, line) in &lines {
+            let y = rect.min.y + idx as f32 * line_height;
+            painter.text(
+                Pos2::new(anchor_x + offset.x, y + offset.y),
+                align2,
+                line,
+                font_id.clone(),
+                color,
+            );
+        }
+    };
+
+    let layer_op = style.opacity.clamp(0.0, 1.0);
+
+    // 1. Drop Shadow mengikuti bentuk huruf (kurva Gaussian kumulatif halus tanpa garis patah!)
+    if style.drop_shadow.is_visible() {
+        let (dx_mm, dy_mm) = style.drop_shadow.offset_mm();
+        let base_off = Vec2::new(dx_mm as f32 * pt_per_mm, dy_mm as f32 * pt_per_mm);
+        let blur_px = (style.drop_shadow.blur_mm as f32 * pt_per_mm).max(0.0);
+        let target_a = (style.drop_shadow.opacity
+            * layer_op
+            * (f32::from(style.drop_shadow.color[3]) / 255.0))
+            .clamp(0.0, 0.96);
+
+        if blur_px < 0.7 {
+            let a = (target_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            draw_lines_at(
+                base_off,
+                Color32::from_rgba_unmultiplied(
+                    style.drop_shadow.color[0],
+                    style.drop_shadow.color[1],
+                    style.drop_shadow.color[2],
+                    a,
+                ),
+            );
+        } else {
+            // Distribusi spiral phyllotaxis (Golden Angle) ber-bobot Gaussian murni:
+            // mencegah pola garis tangga/cincin kasar dan menjaga opasitas puncak tepat == target_a!
+            let samples = ((blur_px * 3.5).ceil() as usize).clamp(28, 72);
+            let mut kernel: Vec<(Vec2, f32)> = Vec::with_capacity(samples);
+            let mut total_w = 0.0_f32;
+            const GOLDEN_ANGLE: f32 = 2.399_963_2;
+            for s in 0..samples {
+                let u = (s as f32 + 0.5) / samples as f32;
+                let r_norm = u.sqrt();
+                let ang = s as f32 * GOLDEN_ANGLE;
+                let rad = blur_px * r_norm;
+                let w = (-3.2 * r_norm * r_norm).exp();
+                total_w += w;
+                kernel.push((Vec2::new(ang.cos() * rad, ang.sin() * rad), w));
+            }
+            let one_minus = (1.0 - target_a).max(0.001);
+            for (off, w) in kernel {
+                let pass_a = 1.0 - one_minus.powf(w / total_w.max(1e-5));
+                let a = (pass_a * 255.0).round().clamp(1.0, 255.0) as u8;
+                draw_lines_at(
+                    base_off + off,
+                    Color32::from_rgba_unmultiplied(
+                        style.drop_shadow.color[0],
+                        style.drop_shadow.color[1],
+                        style.drop_shadow.color[2],
+                        a,
+                    ),
+                );
+            }
+        }
+    }
+
+    // 2. Outer Glow mengikuti bentuk huruf (spiral Gaussian halus tanpa cincin tangga!)
+    if style.outer_glow.is_visible() {
+        let glow_px = (style.outer_glow.size_mm as f32 * pt_per_mm).max(0.8);
+        let target_a =
+            (style.outer_glow.opacity * layer_op * (f32::from(style.outer_glow.color[3]) / 255.0))
+                .clamp(0.0, 0.96);
+        let samples = ((glow_px * 3.5).ceil() as usize).clamp(28, 72);
+        let mut kernel: Vec<(Vec2, f32)> = Vec::with_capacity(samples);
+        let mut total_w = 0.0_f32;
+        const GOLDEN_ANGLE: f32 = 2.399_963_2;
+        for s in 0..samples {
+            let u = (s as f32 + 0.5) / samples as f32;
+            let r_norm = u.sqrt();
+            let ang = s as f32 * GOLDEN_ANGLE;
+            let rad = glow_px * r_norm;
+            let w = (-2.8 * r_norm * r_norm).exp();
+            total_w += w;
+            kernel.push((Vec2::new(ang.cos() * rad, ang.sin() * rad), w));
+        }
+        let one_minus = (1.0 - target_a).max(0.001);
+        for (off, w) in kernel {
+            let pass_a = 1.0 - one_minus.powf(w / total_w.max(1e-5));
+            let a = (pass_a * 255.0).round().clamp(1.0, 255.0) as u8;
+            draw_lines_at(
+                off,
+                Color32::from_rgba_unmultiplied(
+                    style.outer_glow.color[0],
+                    style.outer_glow.color[1],
+                    style.outer_glow.color[2],
+                    a,
+                ),
+            );
+        }
+    }
+
+    // 3. Stroke mengikuti kontur huruf (Outside / Center / Inside ala Photoshop!)
+    if style.stroke.is_visible() {
+        let raw_sw = (style.stroke.width_mm as f32 * pt_per_mm).max(0.8);
+        let radius = match style.stroke.position {
+            StrokePosition::Outside => raw_sw,
+            StrokePosition::Center => raw_sw * 0.55,
+            StrokePosition::Inside => (raw_sw * 0.35).min(font_size_screen * 0.08).max(0.6),
+        };
+        let stroke_a =
+            (style.stroke.opacity * layer_op * (f32::from(style.stroke.color[3]) / 255.0) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        let stroke_col = Color32::from_rgba_unmultiplied(
+            style.stroke.color[0],
+            style.stroke.color[1],
+            style.stroke.color[2],
+            stroke_a,
+        );
+        let dirs = ((radius * 3.5).ceil() as usize).clamp(12, 32);
+        // Jika ketebalan > 2.5 px, tambahkan cincin tengah agar outline solid tanpa celah
+        if radius > 2.5 {
+            let mid_r = radius * 0.52;
+            let mid_dirs = (dirs / 2).max(10);
+            for d in 0..mid_dirs {
+                let ang = std::f32::consts::TAU * (d as f32 / mid_dirs as f32);
+                draw_lines_at(Vec2::new(ang.cos() * mid_r, ang.sin() * mid_r), stroke_col);
+            }
+        }
+        for d in 0..dirs {
+            let ang = std::f32::consts::TAU * (d as f32 / dirs as f32);
+            draw_lines_at(
+                Vec2::new(ang.cos() * radius, ang.sin() * radius),
+                stroke_col,
+            );
+        }
+    }
+
+    // 4. Isi huruf utama di lapisan paling atas
+    draw_lines_at(Vec2::ZERO, fill_color);
+}
+
+/// Menggambar efek bawah (**Drop Shadow** & **Outer Glow**) ber-kurva Gaussian mulus
+/// di belakang sebuah layer foto/kartu.
+pub fn draw_layer_style_underlay(
+    painter: &egui::Painter,
+    rect: Rect,
+    style: &LayerStyle,
+    pt_per_mm: f32,
+    width_mm: f64,
+    height_mm: f64,
+) {
+    let corner_r = (style.clamped_corner_radius_mm(width_mm, height_mm) as f32 * pt_per_mm)
+        .clamp(0.0, rect.width().min(rect.height()) * 0.5);
+
+    if style.drop_shadow.is_visible() {
+        let (dx_mm, dy_mm) = style.drop_shadow.offset_mm();
+        let off = Vec2::new(dx_mm as f32 * pt_per_mm, dy_mm as f32 * pt_per_mm);
+        let blur_px = (style.drop_shadow.blur_mm as f32 * pt_per_mm).max(0.0);
+        let target_a = (style.drop_shadow.opacity
+            * style.opacity.clamp(0.0, 1.0)
+            * (f32::from(style.drop_shadow.color[3]) / 255.0))
+            .clamp(0.0, 0.96);
+
+        if blur_px < 0.7 {
+            let alpha = (target_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            painter.rect_filled(
+                rect.translate(off),
+                corner_r,
+                Color32::from_rgba_unmultiplied(
+                    style.drop_shadow.color[0],
+                    style.drop_shadow.color[1],
+                    style.drop_shadow.color[2],
+                    alpha,
+                ),
+            );
+        } else {
+            let steps = ((blur_px * 0.9).ceil() as usize).clamp(12, 26);
+            let mut weights = Vec::with_capacity(steps);
+            let mut total_w = 0.0_f32;
+            for i in 0..steps {
+                let t = (i as f32 + 0.5) / steps as f32;
+                let w = (-3.2 * t * t).exp();
+                total_w += w;
+                weights.push((t, w));
+            }
+            let one_minus = (1.0 - target_a).max(0.001);
+            for &(t, w) in weights.iter().rev() {
+                let expand = blur_px * t;
+                let pass_a = 1.0 - one_minus.powf(w / total_w.max(1e-5));
+                let alpha = (pass_a * 255.0).round().clamp(1.0, 255.0) as u8;
+                let col = Color32::from_rgba_unmultiplied(
+                    style.drop_shadow.color[0],
+                    style.drop_shadow.color[1],
+                    style.drop_shadow.color[2],
+                    alpha,
+                );
+                painter.rect_filled(
+                    rect.translate(off).expand(expand),
+                    corner_r + expand * 0.45,
+                    col,
+                );
+            }
+        }
+    }
+
+    if style.outer_glow.is_visible() {
+        let glow_px = (style.outer_glow.size_mm as f32 * pt_per_mm).max(0.5);
+        let target_a = (style.outer_glow.opacity
+            * style.opacity.clamp(0.0, 1.0)
+            * (f32::from(style.outer_glow.color[3]) / 255.0))
+            .clamp(0.0, 0.96);
+        let steps = ((glow_px * 0.9).ceil() as usize).clamp(12, 26);
+        let mut weights = Vec::with_capacity(steps);
+        let mut total_w = 0.0_f32;
+        for i in 0..steps {
+            let t = (i as f32 + 0.5) / steps as f32;
+            let w = (-3.0 * t * t).exp();
+            total_w += w;
+            weights.push((t, w));
+        }
+        let one_minus = (1.0 - target_a).max(0.001);
+        for &(t, w) in weights.iter().rev() {
+            let expand = glow_px * t;
+            let pass_a = 1.0 - one_minus.powf(w / total_w.max(1e-5));
+            let alpha = (pass_a * 255.0).round().clamp(1.0, 255.0) as u8;
+            let col = Color32::from_rgba_unmultiplied(
+                style.outer_glow.color[0],
+                style.outer_glow.color[1],
+                style.outer_glow.color[2],
+                alpha,
+            );
+            painter.rect_filled(rect.expand(expand), corner_r + expand * 0.45, col);
+        }
+    }
+}
+
+/// Menggambar efek atas (**Color Overlay** untuk foto/placeholder & **Stroke**) di atas layer.
+pub fn draw_layer_style_overlay(
+    painter: &egui::Painter,
+    rect: Rect,
+    style: &LayerStyle,
+    pt_per_mm: f32,
+    width_mm: f64,
+    height_mm: f64,
+    is_text: bool,
+) {
+    let corner_r = (style.clamped_corner_radius_mm(width_mm, height_mm) as f32 * pt_per_mm)
+        .clamp(0.0, rect.width().min(rect.height()) * 0.5);
+
+    if !is_text && style.color_overlay.is_visible() {
+        let alpha = (style.color_overlay.opacity
+            * style.opacity.clamp(0.0, 1.0)
+            * (f32::from(style.color_overlay.color[3]) / 255.0)
+            * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if alpha > 0 {
+            let col = Color32::from_rgba_unmultiplied(
+                style.color_overlay.color[0],
+                style.color_overlay.color[1],
+                style.color_overlay.color[2],
+                alpha,
+            );
+            painter.rect_filled(rect, corner_r, col);
+        }
+    }
+
+    if style.stroke.is_visible() {
+        let sw = (style.stroke.width_mm as f32 * pt_per_mm).max(0.75);
+        let alpha = (style.stroke.opacity
+            * style.opacity.clamp(0.0, 1.0)
+            * (f32::from(style.stroke.color[3]) / 255.0)
+            * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if alpha > 0 {
+            let col = Color32::from_rgba_unmultiplied(
+                style.stroke.color[0],
+                style.stroke.color[1],
+                style.stroke.color[2],
+                alpha,
+            );
+            let kind = match style.stroke.position {
+                StrokePosition::Inside => egui::StrokeKind::Inside,
+                StrokePosition::Center => egui::StrokeKind::Middle,
+                StrokePosition::Outside => egui::StrokeKind::Outside,
+            };
+            painter.rect_stroke(rect, corner_r, Stroke::new(sw, col), kind);
+        }
     }
 }
 
@@ -3337,10 +3736,44 @@ pub fn draw_transformed_image(
     flip_h: bool,
     flip_v: bool,
 ) {
+    draw_transformed_image_styled(
+        painter,
+        tex_id,
+        rect,
+        crop,
+        rotation_quarter,
+        flip_h,
+        flip_v,
+        1.0,
+        0.0,
+    );
+}
+
+/// Versi lengkap `draw_transformed_image` dengan dukungan **Opacity** dan **Corner Radius** GPU 60 FPS.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_transformed_image_styled(
+    painter: &egui::Painter,
+    tex_id: egui::TextureId,
+    rect: Rect,
+    crop: CropRect,
+    rotation_quarter: u8,
+    flip_h: bool,
+    flip_v: bool,
+    opacity: f32,
+    corner_radius_px: f32,
+) {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if alpha == 0 || !rect.is_positive() {
+        return;
+    }
+    let tint = Color32::from_white_alpha(alpha);
     let uv = crop_to_uv_rect(crop);
     let q = rotation_quarter % 4;
-    if q == 0 && !flip_h && !flip_v {
-        painter.image(tex_id, rect, uv, Color32::WHITE);
+    let max_r = (rect.width().min(rect.height()) * 0.5).max(0.0);
+    let cr = corner_radius_px.clamp(0.0, max_r);
+
+    if q == 0 && !flip_h && !flip_v && cr < 0.5 {
+        painter.image(tex_id, rect, uv, tint);
         return;
     }
 
@@ -3365,21 +3798,123 @@ pub fn draw_transformed_image(
         corners.swap(1, 2);
     }
 
-    let screen_pos = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
+    if cr < 0.5 {
+        let screen_pos = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+        let mut mesh = egui::epaint::Mesh::with_texture(tex_id);
+        for i in 0..4 {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: screen_pos[i],
+                uv: corners[i],
+                color: tint,
+            });
+        }
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        painter.add(egui::Shape::mesh(mesh));
+        return;
+    }
+
+    // Mesh persegi membulat halus dengan segmen adaptif + 1 px anti-aliasing feathering GPU
+    // agar tepi lengkung tetap mulus (tidak bergerigi/pixelize) di semua tingkat zoom!
+    let sample_uv = |pos: Pos2| -> Pos2 {
+        let u = ((pos.x - rect.min.x) / rect.width().max(1e-4)).clamp(0.0, 1.0);
+        let v = ((pos.y - rect.min.y) / rect.height().max(1e-4)).clamp(0.0, 1.0);
+        let top = Pos2::new(
+            corners[0].x + (corners[1].x - corners[0].x) * u,
+            corners[0].y + (corners[1].y - corners[0].y) * u,
+        );
+        let bot = Pos2::new(
+            corners[3].x + (corners[2].x - corners[3].x) * u,
+            corners[3].y + (corners[2].y - corners[3].y) * u,
+        );
+        Pos2::new(top.x + (bot.x - top.x) * v, top.y + (bot.y - top.y) * v)
+    };
+
+    let segments_per_corner = ((cr * 0.75).ceil() as usize).clamp(16, 36);
+    let feather = 1.0_f32;
+    let inner_r = (cr - feather * 0.5).max(0.0);
+    let outer_r = cr + feather * 0.5;
+    let arc_centers = [
+        (
+            Pos2::new(rect.max.x - cr, rect.min.y + cr),
+            -std::f32::consts::FRAC_PI_2,
+            0.0_f32,
+        ),
+        (
+            Pos2::new(rect.max.x - cr, rect.max.y - cr),
+            0.0_f32,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.min.x + cr, rect.max.y - cr),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+        (
+            Pos2::new(rect.min.x + cr, rect.min.y + cr),
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ),
     ];
+
     let mut mesh = egui::epaint::Mesh::with_texture(tex_id);
-    for i in 0..4 {
+    let center = rect.center();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: sample_uv(center),
+        color: tint,
+    });
+
+    let mut ring_points: Vec<(Pos2, Pos2)> = Vec::with_capacity(4 * (segments_per_corner + 1));
+    for (ac, a0, a1) in arc_centers {
+        for s in 0..=segments_per_corner {
+            let t = s as f32 / segments_per_corner as f32;
+            let ang = a0 + (a1 - a0) * t;
+            let dir = Vec2::new(ang.cos(), ang.sin());
+            let inner_pos = ac + dir * inner_r;
+            let outer_pos = ac + dir * outer_r;
+            ring_points.push((inner_pos, outer_pos));
+        }
+    }
+
+    let n = ring_points.len() as u32;
+    let inner_start = 1_u32;
+    for &(ipos, _) in &ring_points {
         mesh.vertices.push(egui::epaint::Vertex {
-            pos: screen_pos[i],
-            uv: corners[i],
-            color: Color32::WHITE,
+            pos: ipos,
+            uv: sample_uv(ipos),
+            color: tint,
         });
     }
-    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    let outer_start = inner_start + n;
+    for &(_, opos) in &ring_points {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: opos,
+            uv: sample_uv(opos),
+            color: Color32::TRANSPARENT,
+        });
+    }
+
+    // 1. Isi penuh bagian dalam dengan kipas segitiga dari pusat ke cincin dalam
+    for i in 0..n {
+        let next = (i + 1) % n;
+        mesh.indices
+            .extend_from_slice(&[0, inner_start + i, inner_start + next]);
+    }
+    // 2. Cincin anti-aliasing (feather 1 px) dari alpha penuh ke transparan di tepi lengkung
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let i0 = inner_start + i;
+        let i1 = inner_start + next;
+        let o0 = outer_start + i;
+        let o1 = outer_start + next;
+        mesh.indices.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
+    }
+
     painter.add(egui::Shape::mesh(mesh));
 }
 
@@ -4565,8 +5100,8 @@ fn draw_placeholder_slot(
 ) {
     let (fill, border_col) = if is_drop_target {
         (
-            Color32::from_rgba_unmultiplied(229, 164, 59, 64),
-            theme::accent_amber(),
+            Color32::from_rgba_unmultiplied(74, 158, 255, 56),
+            theme::icon_sky(),
         )
     } else {
         (

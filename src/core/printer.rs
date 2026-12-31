@@ -560,10 +560,11 @@ mod win32_impl {
         ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateDCW,
         CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DEVMODEW,
         DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_DONTCARE, FW_BOLD, FW_NORMAL, GetDeviceCaps,
-        HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, OUT_DEFAULT_PRECIS,
-        PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, PS_NULL, PS_SOLID,
-        Rectangle, SRCCOPY, SelectObject, SetBkMode, SetStretchBltMode, SetTextAlign, SetTextColor,
-        StretchDIBits, TA_CENTER, TA_LEFT, TA_RIGHT, TA_TOP, TRANSPARENT, TextOutW, VERTRES,
+        GetStockObject, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx,
+        NULL_BRUSH, OUT_DEFAULT_PRECIS, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY,
+        PHYSICALWIDTH, PS_NULL, PS_SOLID, Rectangle, RoundRect, SRCCOPY, SelectObject, SetBkMode,
+        SetStretchBltMode, SetTextAlign, SetTextColor, StretchDIBits, TA_CENTER, TA_LEFT, TA_RIGHT,
+        TA_TOP, TRANSPARENT, TextOutW, VERTRES,
     };
     use windows_sys::Win32::Graphics::Printing::{
         ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, GetPrinterW,
@@ -581,6 +582,7 @@ mod win32_impl {
     use crate::core::color::{ColorCacheKey, apply_color_adjustments_rgba_sized};
     use crate::core::crop::CropRect;
     use crate::core::document::{CutMarksStyle, Document, LayerKind};
+    use crate::core::effects::{LayerStyle, StrokePosition, apply_image_layer_style_rgba};
     use crate::core::image_asset::ImageAssetId;
     use crate::core::pdf_export::{
         apply_orientation_to_dynamic_image, decode_full_resolution_asset,
@@ -1066,6 +1068,7 @@ mod win32_impl {
         (i32, i32, i32, i32),
         ColorCacheKey,
         (u8, bool, bool),
+        (u16, u16, bool, [u8; 4], u16),
     );
 
     fn crop_cache_key(crop: CropRect) -> (i32, i32, i32, i32) {
@@ -1079,6 +1082,7 @@ mod win32_impl {
     }
 
     /// Membangun DIB BGRA resolusi penuh dengan crop, rotasi/flip, warna, dan komposisi alpha.
+    #[allow(clippy::too_many_arguments)]
     fn build_dib_from_full(
         full_img: &DynamicImage,
         crop: CropRect,
@@ -1086,6 +1090,9 @@ mod win32_impl {
         rotation_quarter: u8,
         flip_h: bool,
         flip_v: bool,
+        style: &LayerStyle,
+        width_mm: f64,
+        height_mm: f64,
     ) -> PreparedDib {
         let c = crop.clamped();
         let full_w = full_img.width().max(1);
@@ -1111,10 +1118,23 @@ mod win32_impl {
         let w = rgba_img.width() as i32;
         let h = rgba_img.height() as i32;
         let raw_rgba = rgba_img.into_raw();
-        let final_rgba = if color.is_neutral() {
+        let color_rgba = if color.is_neutral() {
             raw_rgba
         } else {
             apply_color_adjustments_rgba_sized(&raw_rgba, w as u32, h as u32, color)
+        };
+
+        let final_rgba = if style.opacity < 0.999
+            || style.corner_radius_mm > 0.01
+            || style.color_overlay.is_visible()
+        {
+            if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, color_rgba.clone()) {
+                apply_image_layer_style_rgba(&buf, style, width_mm, height_mm).into_raw()
+            } else {
+                color_rgba
+            }
+        } else {
+            color_rgba
         };
 
         // Konversi RGBA -> BGRA (komposisi alpha ke kertas putih agar foto PNG transparan tercetak bersih)
@@ -1160,11 +1180,18 @@ mod win32_impl {
                 let Some(asset) = document.asset_by_id(*asset_id) else {
                     continue;
                 };
+                let has_polaroid = layer.polaroid.is_some();
+                let style_key = layer.style.image_pixel_cache_key(
+                    layer.width_mm,
+                    layer.height_mm,
+                    has_polaroid,
+                );
                 let key = (
                     *asset_id,
                     crop_cache_key(layer.crop),
                     layer.color.cache_key(),
                     layer.orientation_cache_key(),
+                    style_key,
                 );
                 if dib_cache.contains_key(&key) {
                     continue;
@@ -1176,6 +1203,11 @@ mod win32_impl {
                         raw_cache.entry(*asset_id).or_insert(loaded)
                     }
                 };
+                let mut img_style = layer.style;
+                if has_polaroid {
+                    img_style.corner_radius_mm = 0.0;
+                    img_style.color_overlay.enabled = false;
+                }
                 let dib = build_dib_from_full(
                     full_img,
                     layer.crop,
@@ -1183,6 +1215,9 @@ mod win32_impl {
                     layer.rotation_quarter,
                     layer.flip_h,
                     layer.flip_v,
+                    &img_style,
+                    layer.width_mm,
+                    layer.height_mm,
                 );
                 dib_cache.insert(key, dib);
             }
@@ -1320,6 +1355,20 @@ mod win32_impl {
 
             match &layer.kind {
                 LayerKind::Image { asset_id } => {
+                    unsafe {
+                        draw_gdi_layer_style_underlay(
+                            hdc,
+                            x,
+                            y,
+                            w,
+                            h,
+                            &layer.style,
+                            layer.width_mm,
+                            layer.height_mm,
+                            placement.scale * px_per_mm_x,
+                            placement.scale * px_per_mm_y,
+                        );
+                    }
                     // Gambar kertas Polaroid + tepi halus bila aktif
                     let (ix, iy, iw, ih) = if let Some(frame) = &layer.polaroid {
                         unsafe {
@@ -1365,11 +1414,17 @@ mod win32_impl {
                         (x, y, w, h)
                     };
 
+                    let style_key = layer.style.image_pixel_cache_key(
+                        layer.width_mm,
+                        layer.height_mm,
+                        layer.polaroid.is_some(),
+                    );
                     let key = (
                         *asset_id,
                         crop_cache_key(layer.crop),
                         layer.color.cache_key(),
                         layer.orientation_cache_key(),
+                        style_key,
                     );
                     if let Some(dib) = dib_cache.get(&key) {
                         let bmi = BITMAPINFO {
@@ -1452,9 +1507,35 @@ mod win32_impl {
                             );
                         }
                     }
+
+                    unsafe {
+                        draw_gdi_layer_style_stroke(
+                            hdc,
+                            x,
+                            y,
+                            w,
+                            h,
+                            &layer.style,
+                            layer.width_mm,
+                            layer.height_mm,
+                            placement.scale * px_per_mm_x,
+                            placement.scale * px_per_mm_y,
+                        );
+                    }
                 }
                 LayerKind::Text(text_data) => unsafe {
-                    draw_gdi_text_layer(hdc, x, y, w, text_data, paper.dpi_y, placement.scale);
+                    draw_gdi_text_layer_styled(
+                        hdc,
+                        x,
+                        y,
+                        w,
+                        text_data,
+                        &layer.style,
+                        paper.dpi_y,
+                        placement.scale,
+                        placement.scale * px_per_mm_x,
+                        placement.scale * px_per_mm_y,
+                    );
                 },
                 LayerKind::Placeholder { .. } => {
                     // Placeholder kosong hanya panduan di kanvas, tidak dicetak ke printer.
@@ -1525,6 +1606,156 @@ mod win32_impl {
         }
     }
 
+    fn blend_over_white(rgba: [u8; 4], alpha: f32) -> u32 {
+        let a = alpha.clamp(0.0, 1.0);
+        let r = (f32::from(rgba[0]) * a + 255.0 * (1.0 - a)).round() as u8;
+        let g = (f32::from(rgba[1]) * a + 255.0 * (1.0 - a)).round() as u8;
+        let b = (f32::from(rgba[2]) * a + 255.0 * (1.0 - a)).round() as u8;
+        rgb_colorref(r, g, b)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_gdi_layer_style_underlay(
+        hdc: HDC,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        style: &LayerStyle,
+        width_mm: f64,
+        height_mm: f64,
+        px_per_mm_x: f64,
+        px_per_mm_y: f64,
+    ) {
+        let cr_mm = style.clamped_corner_radius_mm(width_mm, height_mm);
+        let rx_base = (cr_mm * px_per_mm_x).round() as i32;
+        let ry_base = (cr_mm * px_per_mm_y).round() as i32;
+
+        if style.drop_shadow.is_visible() {
+            let (dx_mm, dy_mm) = style.drop_shadow.offset_mm();
+            let dx = (dx_mm * px_per_mm_x).round() as i32;
+            let dy = (dy_mm * px_per_mm_y).round() as i32;
+            let blur_x = (style.drop_shadow.blur_mm * px_per_mm_x).round() as i32;
+            let blur_y = (style.drop_shadow.blur_mm * px_per_mm_y).round() as i32;
+            let steps = if blur_x.max(blur_y) <= 1 { 1 } else { 4 };
+            let base_a = style.drop_shadow.opacity
+                * style.opacity.clamp(0.0, 1.0)
+                * (f32::from(style.drop_shadow.color[3]) / 255.0);
+            unsafe {
+                let null_pen = CreatePen(PS_NULL, 0, 0);
+                let old_pen = SelectObject(hdc, null_pen);
+                for i in (0..steps).rev() {
+                    let t = (i + 1) as f32 / steps as f32;
+                    let ex = (blur_x as f32 * t).round() as i32;
+                    let ey = (blur_y as f32 * t).round() as i32;
+                    let step_a = if steps == 1 {
+                        base_a
+                    } else {
+                        base_a * (1.0 - t * 0.72)
+                    };
+                    let brush = CreateSolidBrush(blend_over_white(style.drop_shadow.color, step_a));
+                    let old_brush = SelectObject(hdc, brush);
+                    RoundRect(
+                        hdc,
+                        x + dx - ex,
+                        y + dy - ey,
+                        x + dx + w + ex,
+                        y + dy + h + ey,
+                        (rx_base + ex).max(0) * 2,
+                        (ry_base + ey).max(0) * 2,
+                    );
+                    SelectObject(hdc, old_brush);
+                    DeleteObject(brush);
+                }
+                SelectObject(hdc, old_pen);
+                DeleteObject(null_pen);
+            }
+        }
+
+        if style.outer_glow.is_visible() {
+            let gx = (style.outer_glow.size_mm * px_per_mm_x).round().max(1.0) as i32;
+            let gy = (style.outer_glow.size_mm * px_per_mm_y).round().max(1.0) as i32;
+            let steps = 4;
+            let base_a = style.outer_glow.opacity
+                * style.opacity.clamp(0.0, 1.0)
+                * (f32::from(style.outer_glow.color[3]) / 255.0);
+            unsafe {
+                let null_pen = CreatePen(PS_NULL, 0, 0);
+                let old_pen = SelectObject(hdc, null_pen);
+                for i in (0..steps).rev() {
+                    let t = (i + 1) as f32 / steps as f32;
+                    let ex = (gx as f32 * t).round() as i32;
+                    let ey = (gy as f32 * t).round() as i32;
+                    let step_a = base_a * (1.0 - t * 0.72);
+                    let brush = CreateSolidBrush(blend_over_white(style.outer_glow.color, step_a));
+                    let old_brush = SelectObject(hdc, brush);
+                    RoundRect(
+                        hdc,
+                        x - ex,
+                        y - ey,
+                        x + w + ex,
+                        y + h + ey,
+                        (rx_base + ex).max(0) * 2,
+                        (ry_base + ey).max(0) * 2,
+                    );
+                    SelectObject(hdc, old_brush);
+                    DeleteObject(brush);
+                }
+                SelectObject(hdc, old_pen);
+                DeleteObject(null_pen);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_gdi_layer_style_stroke(
+        hdc: HDC,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        style: &LayerStyle,
+        width_mm: f64,
+        height_mm: f64,
+        px_per_mm_x: f64,
+        px_per_mm_y: f64,
+    ) {
+        if !style.stroke.is_visible() {
+            return;
+        }
+        let sw_px = (style.stroke.width_mm * ((px_per_mm_x + px_per_mm_y) * 0.5))
+            .round()
+            .max(1.0) as i32;
+        let inset = match style.stroke.position {
+            StrokePosition::Inside => sw_px / 2,
+            StrokePosition::Center => 0,
+            StrokePosition::Outside => -(sw_px / 2),
+        };
+        let cr_mm = style.clamped_corner_radius_mm(width_mm, height_mm);
+        let rx = ((cr_mm * px_per_mm_x).round() as i32 - inset).max(0);
+        let ry = ((cr_mm * px_per_mm_y).round() as i32 - inset).max(0);
+        let sa = style.stroke.opacity
+            * style.opacity.clamp(0.0, 1.0)
+            * (f32::from(style.stroke.color[3]) / 255.0);
+        unsafe {
+            let pen = CreatePen(PS_SOLID, sw_px, blend_over_white(style.stroke.color, sa));
+            let old_pen = SelectObject(hdc, pen);
+            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            RoundRect(
+                hdc,
+                x + inset,
+                y + inset,
+                x + w - inset,
+                y + h - inset,
+                rx * 2,
+                ry * 2,
+            );
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
+        }
+    }
+
     unsafe fn draw_gdi_text_layer(
         hdc: HDC,
         x_px: i32,
@@ -1533,6 +1764,36 @@ mod win32_impl {
         text: &TextLayerData,
         dpi_y: u32,
         scale: f64,
+    ) {
+        let px_per_mm = f64::from(dpi_y) / MM_PER_INCH * scale;
+        unsafe {
+            draw_gdi_text_layer_styled(
+                hdc,
+                x_px,
+                y_px,
+                w_px,
+                text,
+                &LayerStyle::default(),
+                dpi_y,
+                scale,
+                px_per_mm,
+                px_per_mm,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_gdi_text_layer_styled(
+        hdc: HDC,
+        x_px: i32,
+        y_px: i32,
+        w_px: i32,
+        text: &TextLayerData,
+        style: &LayerStyle,
+        dpi_y: u32,
+        scale: f64,
+        px_per_mm_x: f64,
+        px_per_mm_y: f64,
     ) {
         let font_pt = f64::from(text.font_size_pt.max(6.0)) * scale;
         let height_px = -((font_pt / 72.0) * f64::from(dpi_y)).round().max(6.0) as i32;
@@ -1580,42 +1841,109 @@ mod win32_impl {
         }
 
         let old_font = unsafe { SelectObject(hdc, font) };
-        unsafe {
-            SetBkMode(hdc, TRANSPARENT as i32);
-            SetTextColor(
-                hdc,
-                rgb_colorref(text.color[0], text.color[1], text.color[2]),
-            );
-        }
-
         let align_flag = match text.alignment {
             TextAlign::Left => TA_TOP | TA_LEFT,
             TextAlign::Center => TA_TOP | TA_CENTER,
             TextAlign::Right => TA_TOP | TA_RIGHT,
         };
         unsafe {
+            SetBkMode(hdc, TRANSPARENT as i32);
             SetTextAlign(hdc, align_flag);
         }
 
-        let line_height_px = ((-height_px) as f64 * 1.32).round() as i32;
-        let pad_x = ((-height_px) as f64 * 0.2).round() as i32;
-        let pad_y = ((-height_px) as f64 * 0.12).round() as i32;
+        let line_height_px = ((-height_px) as f64 * 1.28).round() as i32;
         let anchor_x = match text.alignment {
-            TextAlign::Left => x_px + pad_x,
+            TextAlign::Left => x_px,
             TextAlign::Center => x_px + w_px / 2,
-            TextAlign::Right => x_px + w_px - pad_x,
+            TextAlign::Right => x_px + w_px,
+        };
+        let lines: Vec<(i32, Vec<u16>)> = text
+            .content
+            .split('\n')
+            .enumerate()
+            .filter(|(_, line)| !line.is_empty())
+            .map(|(idx, line)| {
+                (
+                    y_px + (idx as i32) * line_height_px,
+                    OsStr::new(line).encode_wide().collect(),
+                )
+            })
+            .collect();
+
+        let draw_pass = |ox: i32, oy: i32, colorref: u32| unsafe {
+            SetTextColor(hdc, colorref);
+            for (dy, wide) in &lines {
+                TextOutW(
+                    hdc,
+                    anchor_x + ox,
+                    *dy + oy,
+                    wide.as_ptr(),
+                    wide.len() as i32,
+                );
+            }
         };
 
-        for (idx, line) in text.content.lines().enumerate() {
-            if line.is_empty() {
-                continue;
-            }
-            let wide: Vec<u16> = OsStr::new(line).encode_wide().collect();
-            let draw_y = y_px + pad_y + (idx as i32) * line_height_px;
-            unsafe {
-                TextOutW(hdc, anchor_x, draw_y, wide.as_ptr(), wide.len() as i32);
+        let layer_op = style.opacity.clamp(0.0, 1.0);
+
+        // 1. Drop Shadow huruf
+        if style.drop_shadow.is_visible() {
+            let (dx_mm, dy_mm) = style.drop_shadow.offset_mm();
+            let dx = (dx_mm * px_per_mm_x).round() as i32;
+            let dy = (dy_mm * px_per_mm_y).round() as i32;
+            let a = style.drop_shadow.opacity
+                * layer_op
+                * (f32::from(style.drop_shadow.color[3]) / 255.0);
+            draw_pass(dx, dy, blend_over_white(style.drop_shadow.color, a));
+        }
+
+        // 2. Outer Glow huruf
+        if style.outer_glow.is_visible() {
+            let rx = (style.outer_glow.size_mm * px_per_mm_x).round().max(1.0);
+            let ry = (style.outer_glow.size_mm * px_per_mm_y).round().max(1.0);
+            let a = style.outer_glow.opacity
+                * layer_op
+                * (f32::from(style.outer_glow.color[3]) / 255.0)
+                * 0.55;
+            let col = blend_over_white(style.outer_glow.color, a);
+            for d in 0..12 {
+                let ang = std::f64::consts::TAU * (f64::from(d) / 12.0);
+                draw_pass(
+                    (ang.cos() * rx).round() as i32,
+                    (ang.sin() * ry).round() as i32,
+                    col,
+                );
             }
         }
+
+        // 3. Stroke kontur huruf
+        if style.stroke.is_visible() {
+            let factor = match style.stroke.position {
+                StrokePosition::Outside => 1.0,
+                StrokePosition::Center => 0.55,
+                StrokePosition::Inside => 0.35,
+            };
+            let rx = (style.stroke.width_mm * factor * px_per_mm_x)
+                .round()
+                .max(1.0);
+            let ry = (style.stroke.width_mm * factor * px_per_mm_y)
+                .round()
+                .max(1.0);
+            let a = style.stroke.opacity * layer_op * (f32::from(style.stroke.color[3]) / 255.0);
+            let col = blend_over_white(style.stroke.color, a);
+            for d in 0..16 {
+                let ang = std::f64::consts::TAU * (f64::from(d) / 16.0);
+                draw_pass(
+                    (ang.cos() * rx).round() as i32,
+                    (ang.sin() * ry).round() as i32,
+                    col,
+                );
+            }
+        }
+
+        // 4. Isi huruf utama
+        let eff = style.effective_text_rgba(text.color);
+        let fill_a = f32::from(eff[3]) / 255.0;
+        draw_pass(0, 0, blend_over_white(eff, fill_a));
 
         unsafe {
             SelectObject(hdc, old_font);
@@ -1714,6 +2042,8 @@ mod tests {
             flip_h: false,
             flip_v: false,
             polaroid: None,
+            label_color: crate::core::document::LayerLabelColor::None,
+            style: crate::core::effects::LayerStyle::default(),
         });
 
         let mut opts = PrintJobOptions::for_document(&doc, "Uji".to_owned());

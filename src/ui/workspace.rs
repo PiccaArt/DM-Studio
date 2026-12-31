@@ -591,10 +591,14 @@ impl WorkspaceLayout {
         }
     }
 
-    /// Menentukan apakah sisi dock ini hanya berisi Kotak Alat (agar tampil ramping).
+    /// Menentukan apakah kolom sisi dock yang sedang dibentangkan hanya berisi Kotak Alat
+    /// (termasuk saat `Toolbox` sedang aktif di Rail Docker Kanan bersama panel lain yang terlipat).
     #[must_use]
-    pub fn is_toolbox_only_side(&self, side: DockSide) -> bool {
-        let list = self.docked_panels(side);
+    pub fn is_expanded_toolbox_only(&self, side: DockSide) -> bool {
+        let list = match side {
+            DockSide::Right => self.expanded_docked_panels(side),
+            DockSide::Left => self.docked_panels(side),
+        };
         list.len() == 1 && list[0] == PanelId::Toolbox
     }
 
@@ -770,11 +774,12 @@ fn draw_drag_preview_overlay(
             };
 
             let zone_rect = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y));
-            painter.rect_filled(
-                zone_rect,
-                f32::from(theme::CARD_RADIUS),
-                Color32::from_rgba_unmultiplied(229, 164, 59, 44),
-            );
+            let zone_fill = if theme::is_light_theme() {
+                Color32::from_rgba_unmultiplied(46, 114, 214, 32)
+            } else {
+                Color32::from_rgba_unmultiplied(74, 138, 224, 38)
+            };
+            painter.rect_filled(zone_rect, f32::from(theme::CARD_RADIUS), zone_fill);
             painter.rect_stroke(
                 zone_rect,
                 f32::from(theme::CARD_RADIUS),
@@ -803,11 +808,11 @@ fn draw_drag_preview_overlay(
             };
             let ghost_pos = clamp_floating_pos(pointer - drag.grab_offset, size, workspace_rect);
             let ghost_rect = Rect::from_min_size(ghost_pos, size);
-            painter.rect_filled(
-                ghost_rect,
-                f32::from(theme::CARD_RADIUS),
-                Color32::from_rgba_unmultiplied(22, 24, 29, 200),
-            );
+            let ghost_fill = {
+                let c = theme::bg_card();
+                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 215)
+            };
+            painter.rect_filled(ghost_rect, f32::from(theme::CARD_RADIUS), ghost_fill);
             painter.rect_stroke(
                 ghost_rect,
                 f32::from(theme::CARD_RADIUS),
@@ -852,6 +857,12 @@ pub fn show_panel_header(
     let mut action = PanelHeaderAction::None;
 
     let hdr_r = if is_floating { theme::CARD_RADIUS } else { 0 };
+    let narrow_floating_toolbox = is_floating && panel_id == PanelId::Toolbox;
+    let margin_x = if compact_toolbox || narrow_floating_toolbox {
+        4
+    } else {
+        8
+    };
     egui::Frame::NONE
         .fill(theme::bg_card_header())
         .corner_radius(CornerRadius {
@@ -860,15 +871,15 @@ pub fn show_panel_header(
             sw: if collapsed { hdr_r } else { 0 },
             se: if collapsed { hdr_r } else { 0 },
         })
-        .inner_margin(egui::Margin::symmetric(
-            if compact_toolbox { 4 } else { 8 },
-            5,
-        ))
+        .inner_margin(egui::Margin::symmetric(margin_x, 5))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            let hdr_w = ui.available_width();
+            ui.set_min_width(hdr_w);
+            ui.set_max_width(hdr_w);
 
-            if compact_toolbox && !layout.toolbar_two_columns {
-                // Header ringkas untuk Kotak Alat 1-kolom
+            let very_narrow_floating_tb = narrow_floating_toolbox && hdr_w < 84.0;
+            if (compact_toolbox && !layout.toolbar_two_columns) || very_narrow_floating_tb {
+                // Header ringkas 2 baris untuk Kotak Alat 1-kolom atau melayang sangat sempit
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     let grip_resp = theme::draw_grip_dots(
@@ -884,26 +895,37 @@ pub fn show_panel_header(
 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(icons::CARET_DOUBLE_RIGHT)
-                                        .size(13.0)
-                                        .color(theme::text_secondary()),
+                        if !very_narrow_floating_tb
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(icons::CARET_DOUBLE_RIGHT)
+                                            .size(13.0)
+                                            .color(theme::text_secondary()),
+                                    )
+                                    .frame(false)
+                                    .min_size(Vec2::splat(17.0)),
                                 )
-                                .frame(false)
-                                .min_size(Vec2::splat(17.0)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("Ubah Kotak Alat ke 2 kolom")
-                            .clicked()
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Ubah Kotak Alat ke 2 kolom")
+                                .clicked()
                         {
                             layout.toolbar_two_columns = true;
                         }
+                        let dock_icon = if is_floating {
+                            icons::SIDEBAR_SIMPLE
+                        } else {
+                            icons::ARROW_SQUARE_OUT
+                        };
+                        let dock_tip = if is_floating {
+                            tr("panel.header.dock_tip")
+                        } else {
+                            tr("panel.header.undock_tip")
+                        };
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(icons::ARROW_SQUARE_OUT)
+                                    RichText::new(dock_icon)
                                         .size(13.0)
                                         .color(theme::text_secondary()),
                                 )
@@ -911,18 +933,43 @@ pub fn show_panel_header(
                                 .min_size(Vec2::splat(17.0)),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("Lepas Kotak Alat jadi melayang (Undock)")
+                            .on_hover_text(dock_tip)
                             .clicked()
                         {
                             action = PanelHeaderAction::ToggleDock;
+                        }
+                        if very_narrow_floating_tb
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(icons::X)
+                                            .size(13.0)
+                                            .color(theme::text_secondary()),
+                                    )
+                                    .frame(false)
+                                    .min_size(Vec2::splat(17.0)),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(tr("panel.header.close_tip"))
+                                .clicked()
+                        {
+                            action = PanelHeaderAction::Close;
                         }
                     });
                 });
                 return;
             }
 
+            let hide_title =
+                (compact_toolbox && !is_floating) || (narrow_floating_toolbox && hdr_w < 155.0);
+            let btn_sz = if compact_toolbox || (narrow_floating_toolbox && hdr_w < 120.0) {
+                19.0
+            } else {
+                21.0
+            };
+
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().item_spacing.x = if hide_title { 3.0 } else { 5.0 };
 
                 // Titik geser vektor 6-titik presisi
                 let grip_resp = theme::draw_grip_dots(
@@ -931,9 +978,9 @@ pub fn show_panel_header(
                     "Seret untuk melepas (Undock), menukar urutan, atau memindah ke Kiri/Kanan",
                 );
 
-                // Sembunyikan teks "TOOLS" saat Toolbox sedang di-dock/pin agar tidak bertumpuk;
-                // tampilkan lagi saat dilepas (floating) atau di kolom lebar.
-                let title_dragged = if compact_toolbox && !is_floating {
+                // Sembunyikan teks "TOOLS" saat Toolbox sedang ringkas agar tombol header tidak bertumpuk;
+                // tampilkan lagi saat dilepas dengan lebar cukup atau di kolom lebar.
+                let title_dragged = if hide_title {
                     false
                 } else {
                     let default_title = panel_id.header_caps();
@@ -962,7 +1009,7 @@ pub fn show_panel_header(
 
                 // Kontrol di kanan header: [× Tutup] [» Lipat ke Rail] [↗ Undock/Dock]
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = if hide_title { 2.0 } else { 3.0 };
 
                     // Tombol Tutup (×) tersedia di semua panel (baik Docked maupun Floating) kecuali Toolbox kompak
                     if !compact_toolbox
@@ -974,7 +1021,7 @@ pub fn show_panel_header(
                                         .color(theme::text_secondary()),
                                 )
                                 .frame(false)
-                                .min_size(Vec2::splat(21.0)),
+                                .min_size(Vec2::splat(btn_sz)),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(tr("panel.header.close_tip"))
@@ -1015,7 +1062,7 @@ pub fn show_panel_header(
                                         .color(theme::text_secondary()),
                                 )
                                 .frame(false)
-                                .min_size(Vec2::splat(21.0)),
+                                .min_size(Vec2::splat(btn_sz)),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(collapse_tip)
@@ -1043,7 +1090,7 @@ pub fn show_panel_header(
                                     .color(theme::text_secondary()),
                             )
                             .frame(false)
-                            .min_size(Vec2::splat(21.0)),
+                            .min_size(Vec2::splat(btn_sz)),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text(dock_tip)
@@ -1066,7 +1113,7 @@ pub fn show_panel_header(
                                         .color(theme::text_secondary()),
                                 )
                                 .frame(false)
-                                .min_size(Vec2::splat(21.0)),
+                                .min_size(Vec2::splat(btn_sz)),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(if layout.toolbar_two_columns {
@@ -1259,7 +1306,11 @@ pub fn show_right_docker_rail(ui: &mut egui::Ui, layout: &mut WorkspaceLayout) {
                     ))
                     .clicked()
                 {
-                    layout.state_mut(PanelId::Toolbox).visible = !tb_open;
+                    if tb_open {
+                        layout.state_mut(PanelId::Toolbox).visible = false;
+                    } else {
+                        layout.open_and_focus_docker(PanelId::Toolbox);
+                    }
                     ui.close();
                 }
 
@@ -1278,4 +1329,42 @@ pub fn show_right_docker_rail(ui: &mut egui::Ui, layout: &mut WorkspaceLayout) {
             });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbox_in_right_rail_uses_compact_mode_when_expanded() {
+        let mut layout = WorkspaceLayout::default();
+        assert!(layout.is_expanded_toolbox_only(DockSide::Left));
+        assert!(!layout.is_expanded_toolbox_only(DockSide::Right));
+
+        // Pindahkan Toolbox ke Rail Docker Kanan (bersama Layers, Photos, Transform, AutoLayout)
+        layout.dock_panel(PanelId::Toolbox, DockSide::Right, 0);
+
+        assert!(layout.docked_panels(DockSide::Right).len() > 1);
+        assert_eq!(
+            layout.expanded_docked_panels(DockSide::Right),
+            vec![PanelId::Toolbox]
+        );
+        assert!(layout.is_expanded_toolbox_only(DockSide::Right));
+        assert!(!layout.is_expanded_toolbox_only(DockSide::Left));
+
+        // Beralih ke LayerBox -> mode ringkas Tools mati agar panel kanan kembali lebar
+        layout.toggle_rail_docker(PanelId::LayerBox);
+        assert_eq!(
+            layout.expanded_docked_panels(DockSide::Right),
+            vec![PanelId::LayerBox]
+        );
+        assert!(!layout.is_expanded_toolbox_only(DockSide::Right));
+
+        // Sembunyikan lalu buka ulang Toolbox lewat open_and_focus_docker -> langsung terbentang
+        layout.state_mut(PanelId::Toolbox).visible = false;
+        layout.open_and_focus_docker(PanelId::Toolbox);
+        assert!(layout.state(PanelId::Toolbox).visible);
+        assert!(!layout.state(PanelId::Toolbox).collapsed);
+        assert!(layout.is_expanded_toolbox_only(DockSide::Right));
+    }
 }

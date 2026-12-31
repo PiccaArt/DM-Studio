@@ -2,6 +2,7 @@ pub mod about_dialog;
 pub mod app;
 pub mod asset_editor_view;
 pub mod auto_layout_dialog;
+pub mod blending_options_dialog;
 pub mod canvas;
 pub mod color_histogram_panel;
 pub mod color_picker_dialog;

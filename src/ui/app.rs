@@ -21,6 +21,7 @@ use crate::core::color::{ColorAdjustments, apply_color_adjustments_rgba_sized};
 use crate::core::command::{CommandManager, DocumentCommand};
 use crate::core::crop::compute_reset_crop_rect_mm;
 use crate::core::document::{CutMarksStyle, Document, Layer, LayerId, LayerSelectMode};
+use crate::core::effects::LayerStyle;
 use crate::core::i18n::{Language, set_language, tr};
 use crate::core::image_asset::{ImageAsset, ImageAssetId, SUPPORTED_IMAGE_EXTENSIONS};
 use crate::core::layout::{LayerAlignment, compute_alignment_placements};
@@ -39,6 +40,9 @@ use crate::core::units::{current_display_unit, set_display_unit};
 use crate::ui::about_dialog::AboutDialog;
 use crate::ui::asset_editor_view::{AssetEditorResult, AssetEditorTab, AssetEditorView};
 use crate::ui::auto_layout_dialog::{AutoLayoutDialog, AutoLayoutDialogResult};
+use crate::ui::blending_options_dialog::{
+    BlendingColorTarget, BlendingOptionsDialog, BlendingOptionsResult,
+};
 use crate::ui::canvas::{
     CanvasEvent, CanvasView, ColorSessionState, ContextMenuAction, CropSessionState,
     FreeTransformState, TextSessionState, TextureCacheKey, effective_layer_color,
@@ -376,6 +380,9 @@ pub struct DmStudioApp {
     placeholder_dialog: PlaceholderDialog,
     polaroid_dialog: PolaroidDialog,
     polaroid_color_target: Option<PolaroidColorPickTarget>,
+    blending_dialog: BlendingOptionsDialog,
+    blending_color_target: Option<BlendingColorTarget>,
+    copied_layer_style: Option<LayerStyle>,
     color_picker_dialog: ColorPickerDialog,
     color_histogram_panel: ColorHistogramPanelState,
     transform_panel: TransformPanelState,
@@ -470,6 +477,9 @@ impl DmStudioApp {
             placeholder_dialog: PlaceholderDialog::default(),
             polaroid_dialog: PolaroidDialog::default(),
             polaroid_color_target: None,
+            blending_dialog: BlendingOptionsDialog::default(),
+            blending_color_target: None,
+            copied_layer_style: None,
             color_picker_dialog: ColorPickerDialog::default(),
             color_histogram_panel: ColorHistogramPanelState::default(),
             transform_panel: TransformPanelState::default(),
@@ -1008,6 +1018,49 @@ impl DmStudioApp {
         self.cancel_all_editing_modes();
         self.polaroid_dialog
             .open_edit_selected(target_ids, existing);
+    }
+
+    fn open_blending_options_for(&mut self, clicked_layer: Option<LayerId>) {
+        let Some(tab) = self.active_tab_ref() else {
+            return;
+        };
+        let raw_ids: Vec<LayerId> = if let Some(lid) = clicked_layer {
+            if tab.selected_layers.contains(&lid) && tab.selected_layers.len() > 1 {
+                tab.selected_layers.clone()
+            } else {
+                vec![lid]
+            }
+        } else {
+            tab.selected_layers.clone()
+        };
+        let target_ids: Vec<LayerId> = raw_ids
+            .into_iter()
+            .filter(|id| tab.document.layer_by_id(*id).is_some_and(|l| !l.locked))
+            .collect();
+        if target_ids.is_empty() {
+            self.set_info(tr("msg.blending.select_first"));
+            return;
+        }
+        let primary_id = clicked_layer
+            .filter(|id| target_ids.contains(id))
+            .or_else(|| target_ids.last().copied())
+            .unwrap_or(target_ids[0]);
+        let initial_style = tab
+            .document
+            .layer_by_id(primary_id)
+            .map(|l| l.style)
+            .unwrap_or_default();
+        let target_label = if target_ids.len() > 1 {
+            format!("{} {}", target_ids.len(), tr("opt.selected_count"))
+        } else {
+            tab.document
+                .layer_by_id(primary_id)
+                .map(|l| l.name.clone())
+                .unwrap_or_default()
+        };
+        self.cancel_all_editing_modes();
+        self.blending_dialog
+            .open_for(target_ids, target_label, initial_style);
     }
 
     fn open_export_pdf_dialog(&mut self) {
@@ -1892,12 +1945,17 @@ impl DmStudioApp {
             return;
         }
 
-        let (width_mm, height_mm) = estimate_text_box_mm(&ts.data);
+        let (width_mm, height_mm) = match (ts.measured_width_mm, ts.measured_height_mm) {
+            (Some(w), Some(h)) if w.is_finite() && h.is_finite() => (w, h),
+            _ => estimate_text_box_mm(&ts.data),
+        };
         if let Some(layer_id) = ts.editing_layer_id {
             self.execute_command(
                 DocumentCommand::UpdateTextLayer {
                     layer_id,
                     text: ts.data,
+                    x_mm: ts.x_mm,
+                    y_mm: ts.y_mm,
                     width_mm,
                     height_mm,
                 },
@@ -1915,7 +1973,7 @@ impl DmStudioApp {
                 Some(tr("msg.text.added")),
             );
         }
-        self.active_tool = Tool::Move;
+        // Tetap di alat Teks (`T`) ala Photoshop agar pengguna bebas klik lagi untuk tambah teks baru.
     }
 
     fn cancel_text_edit(&mut self) {
@@ -1923,7 +1981,6 @@ impl DmStudioApp {
             && tab.text_session.take().is_some()
         {
             tab.canvas.reset_context_bars();
-            self.active_tool = Tool::Move;
             self.set_info(tr("msg.text.cancelled"));
         }
     }
@@ -2645,6 +2702,45 @@ impl DmStudioApp {
             PanelEvent::OpenPlaceholderDialog => self.open_placeholder_dialog(),
             PanelEvent::OpenPolaroidAddDialog => self.open_polaroid_add_dialog(),
             PanelEvent::OpenPolaroidEditSelected => self.open_polaroid_edit_selected(),
+            PanelEvent::OpenBlendingOptions(layer_id) => {
+                self.open_blending_options_for(Some(layer_id));
+            }
+            PanelEvent::OpenBlendingOptionsSelected => {
+                self.open_blending_options_for(None);
+            }
+            PanelEvent::CopyLayerStyle(layer_id) => {
+                if let Some(style) = self
+                    .active_tab_ref()
+                    .and_then(|t| t.document.layer_by_id(layer_id))
+                    .map(|l| l.style)
+                {
+                    self.copied_layer_style = Some(style);
+                    self.set_info(tr("msg.blending.copied"));
+                }
+            }
+            PanelEvent::PasteLayerStyle(layer_ids) => {
+                if let Some(style) = self.copied_layer_style {
+                    self.execute_command(
+                        DocumentCommand::SetLayersStyle { layer_ids, style },
+                        Some(tr("msg.blending.pasted")),
+                    );
+                }
+            }
+            PanelEvent::ClearLayerStyle(layer_ids) => {
+                self.execute_command(
+                    DocumentCommand::SetLayersStyle {
+                        layer_ids,
+                        style: LayerStyle::default(),
+                    },
+                    Some(tr("msg.blending.cleared")),
+                );
+            }
+            PanelEvent::SetLayersLabelColor { layer_ids, color } => {
+                self.execute_command(
+                    DocumentCommand::SetLayersLabelColor { layer_ids, color },
+                    None,
+                );
+            }
             PanelEvent::FillPlaceholderFromFile(id) => self.open_fill_placeholder_dialog(id, ctx),
             PanelEvent::ClearLayerToPlaceholder(id) => {
                 let label = self
@@ -3310,6 +3406,7 @@ impl DmStudioApp {
                 let empty_tex = HashMap::new();
                 let mut dummy_rename = None;
                 let mut dummy_drag = None;
+                let has_copied_style = self.copied_layer_style.is_some();
                 let ev = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     show_layer_box_contents(
                         ui,
@@ -3317,6 +3414,7 @@ impl DmStudioApp {
                         &tab.textures,
                         &tab.selected_layers,
                         tab.color_session.as_ref(),
+                        has_copied_style,
                         &mut tab.rename_draft,
                         &mut tab.layer_drag,
                     )
@@ -3327,6 +3425,7 @@ impl DmStudioApp {
                         &empty_tex,
                         &[],
                         None,
+                        has_copied_style,
                         &mut dummy_rename,
                         &mut dummy_drag,
                     )
@@ -3429,7 +3528,7 @@ impl DmStudioApp {
         } else {
             self.workspace.docked_panels(side)
         };
-        let toolbox_only = self.workspace.is_toolbox_only_side(side);
+        let toolbox_only = self.workspace.is_expanded_toolbox_only(side);
         let total_panels = docked_list.len();
         let column_bottom = ui.max_rect().max.y;
 
@@ -3738,6 +3837,7 @@ impl eframe::App for DmStudioApp {
             || self.auto_layout_dialog.open
             || self.placeholder_dialog.open
             || self.polaroid_dialog.open
+            || self.blending_dialog.open
             || self.color_picker_dialog.open
             || self.about_dialog.open
             || self.export_pdf_dialog.open
@@ -3936,8 +4036,13 @@ impl eframe::App for DmStudioApp {
         // 5) Sisi Dock Kiri (menempel rapat ala aplikasi desktop native)
         let left_panels = self.workspace.docked_panels(DockSide::Left);
         if !full_docked_mode && !left_panels.is_empty() {
-            let toolbox_only = self.workspace.is_toolbox_only_side(DockSide::Left);
-            let mut left_panel = egui::Panel::left("dock_left_panel").frame(
+            let toolbox_only = self.workspace.is_expanded_toolbox_only(DockSide::Left);
+            let left_panel_id = if toolbox_only {
+                "dock_left_toolbox_panel"
+            } else {
+                "dock_left_panel"
+            };
+            let mut left_panel = egui::Panel::left(left_panel_id).frame(
                 egui::Frame::side_top_panel(ui.style())
                     .fill(theme::bg_card())
                     .stroke(Stroke::new(1.0, theme::border_subtle()))
@@ -3995,8 +4100,13 @@ impl eframe::App for DmStudioApp {
             // 6b) Sisi Dock Kanan (menempel rapat ala aplikasi desktop native)
             let right_panels = self.workspace.expanded_docked_panels(DockSide::Right);
             if !right_panels.is_empty() {
-                let toolbox_only = right_panels.len() == 1 && right_panels[0] == PanelId::Toolbox;
-                let mut right_panel = egui::Panel::right("dock_right_panel").frame(
+                let toolbox_only = self.workspace.is_expanded_toolbox_only(DockSide::Right);
+                let right_panel_id = if toolbox_only {
+                    "dock_right_toolbox_panel"
+                } else {
+                    "dock_right_panel"
+                };
+                let mut right_panel = egui::Panel::right(right_panel_id).frame(
                     egui::Frame::side_top_panel(ui.style())
                         .fill(theme::bg_card())
                         .stroke(Stroke::new(1.0, theme::border_subtle()))
@@ -4079,6 +4189,7 @@ impl eframe::App for DmStudioApp {
                     );
                 } else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     let asset_being_dragged = self.photo_assets_panel.is_dragging_active();
+                    let style_preview = self.blending_dialog.active_preview();
                     canvas_event = tab.canvas.show(
                         ui,
                         &tab.document,
@@ -4088,6 +4199,7 @@ impl eframe::App for DmStudioApp {
                         &mut tab.crop_session,
                         tab.color_session.as_ref(),
                         &mut tab.text_session,
+                        style_preview,
                         self.active_tool,
                         temp_pan_active,
                         files_being_dragged,
@@ -4557,7 +4669,27 @@ impl eframe::App for DmStudioApp {
                 target,
                 initial_rgba,
             } => {
+                self.blending_color_target = None;
                 self.polaroid_color_target = Some(target);
+                self.color_picker_dialog.open_for(initial_rgba);
+            }
+        }
+
+        // 9d) Dialog Modal Blending Options / Layer Style (3 kolom, sidebar macOS Tahoe two-tone)
+        match self.blending_dialog.show(&ctx) {
+            BlendingOptionsResult::None | BlendingOptionsResult::Cancelled => {}
+            BlendingOptionsResult::Apply { layer_ids, style } => {
+                self.execute_command(
+                    DocumentCommand::SetLayersStyle { layer_ids, style },
+                    Some(tr("msg.blending.applied")),
+                );
+            }
+            BlendingOptionsResult::OpenColorPicker {
+                target,
+                initial_rgba,
+            } => {
+                self.polaroid_color_target = None;
+                self.blending_color_target = Some(target);
                 self.color_picker_dialog.open_for(initial_rgba);
             }
         }
@@ -4644,7 +4776,9 @@ impl eframe::App for DmStudioApp {
         match self.color_picker_dialog.show(&ctx) {
             ColorPickerResult::None => {}
             ColorPickerResult::Preview(rgba) => {
-                if let Some(target) = self.polaroid_color_target {
+                if let Some(target) = self.blending_color_target {
+                    self.blending_dialog.apply_picked_color(target, rgba);
+                } else if let Some(target) = self.polaroid_color_target {
                     self.polaroid_dialog.apply_picked_color(target, rgba);
                 } else {
                     self.default_text_style.color = rgba;
@@ -4657,7 +4791,9 @@ impl eframe::App for DmStudioApp {
                 }
             }
             ColorPickerResult::Confirmed(rgba) | ColorPickerResult::Cancelled(rgba) => {
-                if let Some(target) = self.polaroid_color_target.take() {
+                if let Some(target) = self.blending_color_target.take() {
+                    self.blending_dialog.apply_picked_color(target, rgba);
+                } else if let Some(target) = self.polaroid_color_target.take() {
                     self.polaroid_dialog.apply_picked_color(target, rgba);
                 } else {
                     self.default_text_style.color = rgba;

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::color::ColorAdjustments;
 use crate::core::crop::CropRect;
+use crate::core::effects::LayerStyle;
 use crate::core::image_asset::{ImageAsset, ImageAssetId};
 use crate::core::polaroid::PolaroidFrame;
 use crate::core::text::TextLayerData;
@@ -655,6 +656,49 @@ pub enum LayerKind {
     },
 }
 
+/// Penanda warna label layer bergaya Photoshop (untuk pengelompokan visual di Panel Layer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LayerLabelColor {
+    #[default]
+    None,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Violet,
+    Gray,
+}
+
+impl LayerLabelColor {
+    /// Seluruh pilihan warna label layer secara berurutan ala Photoshop.
+    pub const ALL: [Self; 8] = [
+        Self::None,
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Violet,
+        Self::Gray,
+    ];
+
+    /// Kunci terjemahan i18n untuk nama warna label layer.
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::None => "layer.color.none",
+            Self::Red => "layer.color.red",
+            Self::Orange => "layer.color.orange",
+            Self::Yellow => "layer.color.yellow",
+            Self::Green => "layer.color.green",
+            Self::Blue => "layer.color.blue",
+            Self::Violet => "layer.color.violet",
+            Self::Gray => "layer.color.gray",
+        }
+    }
+}
+
 /// Satu layer di dalam dokumen. Posisi dan ukuran selalu disimpan dalam milimeter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Layer {
@@ -684,6 +728,12 @@ pub struct Layer {
     /// Bingkai Polaroid non-destruktif opsional (berlaku untuk Placeholder maupun layer foto).
     #[serde(default)]
     pub polaroid: Option<PolaroidFrame>,
+    /// Penanda warna label layer bergaya Photoshop (tersimpan di file proyek `.dmps`).
+    #[serde(default)]
+    pub label_color: LayerLabelColor,
+    /// Gaya layer non-destruktif (**Blending Options**: Opacity, Corner Radius, Stroke, Drop Shadow, Outer Glow, Color Overlay).
+    #[serde(default)]
+    pub style: LayerStyle,
 }
 
 impl Layer {
@@ -1370,6 +1420,8 @@ mod tests {
                     flip_h: false,
                     flip_v: false,
                     polaroid: None,
+                    label_color: LayerLabelColor::None,
+                    style: LayerStyle::default(),
                 };
                 doc.layers.push(layer);
                 id

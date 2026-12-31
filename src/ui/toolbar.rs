@@ -153,7 +153,7 @@ pub fn show_toolbar_contents(
     let avail_w = ui.available_width();
     let cols: usize = if avail_w >= 160.0 {
         ((avail_w / 34.0).floor() as usize).clamp(3, 6)
-    } else if two_columns || avail_w >= 64.0 {
+    } else if two_columns && avail_w >= 58.0 {
         2
     } else {
         1
@@ -183,8 +183,6 @@ pub fn show_toolbar_contents(
                 let available = tool.is_available();
                 let icon_col = if !available {
                     theme::icon_disabled()
-                } else if is_selected {
-                    theme::accent_amber()
                 } else {
                     theme::text_primary()
                 };
@@ -427,8 +425,6 @@ fn render_action_group(
         let item = &items[idx];
         let col = if !item.enabled {
             theme::icon_disabled()
-        } else if item.highlighted {
-            theme::accent_amber()
         } else {
             item.tint
         };

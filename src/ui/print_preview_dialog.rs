@@ -21,13 +21,11 @@ use crate::core::printer::{
     PrinterStatus, artwork_reaches_unprintable_margin, compute_print_placement_mm,
     list_windows_printers, query_printer_capabilities, query_printer_status,
 };
-use crate::core::text::TextAlign;
-use crate::core::units::pt_to_mm;
 use crate::ui::canvas::{
-    TextureCacheKey, draw_polaroid_caption, draw_polaroid_card_chrome, draw_transformed_image,
+    TextureCacheKey, draw_layer_style_overlay, draw_layer_style_underlay, draw_polaroid_caption,
+    draw_polaroid_card_chrome, draw_text_layer_styled, draw_transformed_image_styled,
     lookup_layer_texture,
 };
-use crate::ui::fonts::text_font_id;
 use crate::ui::shortcuts::{ShortcutAction, detect_modal_action};
 use crate::ui::theme;
 
@@ -871,6 +869,17 @@ impl PrintPreviewDialog {
                         let py2 = py1 + layer.height_mm * placement.scale;
                         let rect =
                             Rect::from_min_max(mm_to_screen(px1, py1), mm_to_screen(px2, py2));
+                        let eff_pt_per_mm = pt_per_mm * placement.scale as f32;
+                        if !layer.is_text() {
+                            draw_layer_style_underlay(
+                                &sheet_painter,
+                                rect,
+                                &layer.style,
+                                eff_pt_per_mm,
+                                layer.width_mm,
+                                layer.height_mm,
+                            );
+                        }
 
                         match &layer.kind {
                             LayerKind::Image { asset_id } => {
@@ -879,7 +888,7 @@ impl PrintPreviewDialog {
                                         &sheet_painter,
                                         rect,
                                         frame,
-                                        pt_per_mm * placement.scale as f32,
+                                        eff_pt_per_mm,
                                     );
                                     let (wx, wy, ww, wh) = frame.photo_window_mm(
                                         layer.x_mm,
@@ -900,10 +909,19 @@ impl PrintPreviewDialog {
                                 } else {
                                     rect
                                 };
+                                let img_corner_px = if layer.polaroid.is_some() {
+                                    0.0
+                                } else {
+                                    layer
+                                        .style
+                                        .clamped_corner_radius_mm(layer.width_mm, layer.height_mm)
+                                        as f32
+                                        * eff_pt_per_mm
+                                };
                                 if let Some(tex) =
                                     lookup_layer_texture(textures, *asset_id, layer.color)
                                 {
-                                    draw_transformed_image(
+                                    draw_transformed_image_styled(
                                         &sheet_painter,
                                         tex.id(),
                                         img_rect,
@@ -911,6 +929,8 @@ impl PrintPreviewDialog {
                                         layer.rotation_quarter,
                                         layer.flip_h,
                                         layer.flip_v,
+                                        layer.style.opacity,
+                                        img_corner_px,
                                     );
                                 }
                                 if let Some(frame) = &layer.polaroid
@@ -937,43 +957,28 @@ impl PrintPreviewDialog {
                                         &sheet_painter,
                                         cap_rect,
                                         frame,
-                                        pt_per_mm * placement.scale as f32,
+                                        eff_pt_per_mm,
                                     );
                                 }
+                                draw_layer_style_overlay(
+                                    &sheet_painter,
+                                    rect,
+                                    &layer.style,
+                                    eff_pt_per_mm,
+                                    layer.width_mm,
+                                    layer.height_mm,
+                                    false,
+                                );
                             }
                             LayerKind::Text(text_data) => {
-                                let font_mm =
-                                    pt_to_mm(f64::from(text_data.font_size_pt)) * placement.scale;
-                                let font_px = (font_mm as f32 * pt_per_mm).max(3.0);
-                                let font_id = text_font_id(
+                                draw_text_layer_styled(
                                     ui.ctx(),
-                                    &text_data.font_family,
-                                    &text_data.font_style,
-                                    font_px,
+                                    &sheet_painter,
+                                    rect,
+                                    text_data,
+                                    eff_pt_per_mm,
+                                    &layer.style,
                                 );
-                                let color = Color32::from_rgba_unmultiplied(
-                                    text_data.color[0],
-                                    text_data.color[1],
-                                    text_data.color[2],
-                                    text_data.color[3],
-                                );
-                                let line_h = font_px * 1.32;
-                                let (align, anchor_x) = match text_data.alignment {
-                                    TextAlign::Left => (Align2::LEFT_TOP, rect.min.x),
-                                    TextAlign::Center => (Align2::CENTER_TOP, rect.center().x),
-                                    TextAlign::Right => (Align2::RIGHT_TOP, rect.max.x),
-                                };
-                                for (idx, line) in text_data.content.lines().enumerate() {
-                                    if !line.is_empty() {
-                                        sheet_painter.text(
-                                            Pos2::new(anchor_x, rect.min.y + idx as f32 * line_h),
-                                            align,
-                                            line,
-                                            font_id.clone(),
-                                            color,
-                                        );
-                                    }
-                                }
                             }
                             LayerKind::Placeholder { .. } => {}
                         }
@@ -1847,16 +1852,22 @@ impl PrintPreviewDialog {
             let px2 = px1 + layer.width_mm * placement.scale;
             let py2 = py1 + layer.height_mm * placement.scale;
             let rect = Rect::from_min_max(mm_to_screen(px1, py1), mm_to_screen(px2, py2));
+            let eff_pt_per_mm = pt_per_mm * placement.scale as f32;
+            if !layer.is_text() {
+                draw_layer_style_underlay(
+                    &sheet_painter,
+                    rect,
+                    &layer.style,
+                    eff_pt_per_mm,
+                    layer.width_mm,
+                    layer.height_mm,
+                );
+            }
 
             match &layer.kind {
                 LayerKind::Image { asset_id } => {
                     let img_rect = if let Some(frame) = &layer.polaroid {
-                        draw_polaroid_card_chrome(
-                            &sheet_painter,
-                            rect,
-                            frame,
-                            pt_per_mm * placement.scale as f32,
-                        );
+                        draw_polaroid_card_chrome(&sheet_painter, rect, frame, eff_pt_per_mm);
                         let (wx, wy, ww, wh) = frame.photo_window_mm(
                             layer.x_mm,
                             layer.y_mm,
@@ -1873,8 +1884,17 @@ impl PrintPreviewDialog {
                     } else {
                         rect
                     };
+                    let img_corner_px = if layer.polaroid.is_some() {
+                        0.0
+                    } else {
+                        layer
+                            .style
+                            .clamped_corner_radius_mm(layer.width_mm, layer.height_mm)
+                            as f32
+                            * eff_pt_per_mm
+                    };
                     if let Some(tex) = lookup_layer_texture(textures, *asset_id, layer.color) {
-                        draw_transformed_image(
+                        draw_transformed_image_styled(
                             &sheet_painter,
                             tex.id(),
                             img_rect,
@@ -1882,6 +1902,8 @@ impl PrintPreviewDialog {
                             layer.rotation_quarter,
                             layer.flip_h,
                             layer.flip_v,
+                            layer.style.opacity,
+                            img_corner_px,
                         );
                     }
                     if let Some(frame) = &layer.polaroid
@@ -1905,45 +1927,28 @@ impl PrintPreviewDialog {
                             &sheet_painter,
                             cap_rect,
                             frame,
-                            pt_per_mm * placement.scale as f32,
+                            eff_pt_per_mm,
                         );
                     }
+                    draw_layer_style_overlay(
+                        &sheet_painter,
+                        rect,
+                        &layer.style,
+                        eff_pt_per_mm,
+                        layer.width_mm,
+                        layer.height_mm,
+                        false,
+                    );
                 }
                 LayerKind::Text(text_data) => {
-                    let font_mm = pt_to_mm(f64::from(text_data.font_size_pt)) * placement.scale;
-                    let font_px = (font_mm as f32 * pt_per_mm).max(4.0);
-                    let font_id = text_font_id(
+                    draw_text_layer_styled(
                         ui.ctx(),
-                        &text_data.font_family,
-                        &text_data.font_style,
-                        font_px,
+                        &sheet_painter,
+                        rect,
+                        text_data,
+                        eff_pt_per_mm,
+                        &layer.style,
                     );
-                    let color = Color32::from_rgba_unmultiplied(
-                        text_data.color[0],
-                        text_data.color[1],
-                        text_data.color[2],
-                        text_data.color[3],
-                    );
-                    let line_h = font_px * 1.32;
-                    let pad_x = (font_px * 0.2).min(rect.width() * 0.1);
-                    let pad_y = font_px * 0.15;
-                    let (align, anchor_x) = match text_data.alignment {
-                        TextAlign::Left => (Align2::LEFT_TOP, rect.min.x + pad_x),
-                        TextAlign::Center => (Align2::CENTER_TOP, rect.center().x),
-                        TextAlign::Right => (Align2::RIGHT_TOP, rect.max.x - pad_x),
-                    };
-                    for (idx, line) in text_data.content.lines().enumerate() {
-                        if line.is_empty() {
-                            continue;
-                        }
-                        sheet_painter.text(
-                            Pos2::new(anchor_x, rect.min.y + pad_y + idx as f32 * line_h),
-                            align,
-                            line,
-                            font_id.clone(),
-                            color,
-                        );
-                    }
                 }
                 LayerKind::Placeholder { .. } => {}
             }

@@ -4,8 +4,8 @@
 //! panduan, hingga Tentang DM Studio (`About`).
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Layout, Pos2, RichText,
-    Sense, Stroke, Vec2,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Layout, Pos2, Rect,
+    RichText, Sense, Stroke, Vec2,
 };
 use egui_phosphor::regular as icons;
 
@@ -79,8 +79,8 @@ impl GlobalSearchBox {
         let p = theme::palette();
 
         let pill_w = 232.0;
-        let pill_h = 26.0;
-        let radius = CornerRadius::same(13);
+        let pill_h = 27.0;
+        let radius = CornerRadius::same(14);
 
         let edit_id = ui.scope_id().with("global_search_text_edit");
         let is_focused = ui.ctx().memory(|m| m.has_focus(edit_id));
@@ -111,131 +111,148 @@ impl GlobalSearchBox {
         let mut search_circle_clicked = false;
         let mut focus_edit_now = false;
 
-        // Pastikan isi pill SELALU mengalir dari kiri ke kanan (tidak ikut terbalik jika parent RTL)
-        let frame_resp = egui::Frame::NONE
-            .fill(pill_fill)
-            .stroke(pill_stroke)
-            .corner_radius(radius)
-            .inner_margin(egui::Margin {
-                left: 11,
-                right: 3,
-                top: 2,
-                bottom: 2,
-            })
-            .show(ui, |ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(pill_w - 14.0, pill_h - 4.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+        // Alokasi persis setinggi diameter tombol bulat tetangganya (27 px) agar sejajar tengah sempurna
+        let (pill_rect, _) = ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::hover());
+        ui.painter().rect_filled(pill_rect, radius, pill_fill);
+        ui.painter()
+            .rect_stroke(pill_rect, radius, pill_stroke, egui::StrokeKind::Inside);
 
-                        // 1. Kotak ketik teks bersih di kiri
-                        let right_reserve = if self.query.is_empty() { 24.0 } else { 42.0 };
-                        let input_w = (ui.available_width() - right_reserve).max(80.0);
-                        let edit_resp = ui.add_sized(
-                            Vec2::new(input_w, 18.0),
-                            egui::TextEdit::singleline(&mut self.query)
-                                .id(edit_id)
-                                .frame(egui::Frame::NONE)
-                                .font(FontId::proportional(12.0))
-                                .text_color(p.text_primary)
-                                .hint_text(
-                                    RichText::new(tr("search.placeholder"))
-                                        .size(11.5)
-                                        .color(p.text_muted),
-                                ),
-                        );
+        // 1. Lingkaran tombol kaca pembesar presisi (padding simetris 3 px atas, kanan, bawah)
+        let circle_d = 21.0;
+        let circle_pad = (pill_h - circle_d) * 0.5;
+        let c_rect = Rect::from_center_size(
+            Pos2::new(
+                pill_rect.max.x - circle_pad - circle_d * 0.5,
+                pill_rect.center().y,
+            ),
+            Vec2::splat(circle_d),
+        );
+        let c_resp = ui
+            .interact(
+                c_rect,
+                ui.scope_id().with("global_search_circle_btn"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "{} ({})",
+                tr("search.placeholder"),
+                ShortcutAction::GlobalSearch.label()
+            ));
+        let hovered = c_resp.hovered();
+        let circle_fill = if is_light {
+            if hovered {
+                p.accent_amber
+            } else {
+                Color32::from_rgb(38, 38, 38)
+            }
+        } else if hovered {
+            Color32::from_rgb(232, 232, 232)
+        } else {
+            Color32::WHITE
+        };
+        let icon_col = if is_light {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(30, 30, 30)
+        };
+        ui.painter().circle_filled(
+            c_rect.center() + Vec2::new(0.0, 0.7),
+            circle_d * 0.5,
+            Color32::from_black_alpha(if is_light { 35 } else { 80 }),
+        );
+        ui.painter()
+            .circle_filled(c_rect.center(), circle_d * 0.5, circle_fill);
+        ui.painter().text(
+            c_rect.center(),
+            Align2::CENTER_CENTER,
+            icons::MAGNIFYING_GLASS,
+            FontId::proportional(11.5),
+            icon_col,
+        );
+        if c_resp.clicked() {
+            search_circle_clicked = true;
+        }
 
-                        if self.focus_requested {
-                            edit_resp.request_focus();
-                            self.focus_requested = false;
-                            self.open = true;
-                        }
-                        if edit_resp.clicked() || edit_resp.gained_focus() {
-                            self.open = true;
-                        }
-                        if edit_resp.changed() {
-                            self.open = true;
-                            self.selected_index = 0;
-                        }
+        // 2. Tombol hapus cepat `×` (muncul hanya saat ada teks)
+        let mut text_max_x = c_rect.min.x - 4.0;
+        if !self.query.is_empty() {
+            let x_rect = Rect::from_center_size(
+                Pos2::new(c_rect.min.x - 10.0, pill_rect.center().y),
+                Vec2::splat(16.0),
+            );
+            let x_resp = ui
+                .interact(
+                    x_rect,
+                    ui.scope_id().with("global_search_clear_btn"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().text(
+                x_rect.center(),
+                Align2::CENTER_CENTER,
+                icons::X,
+                FontId::proportional(11.0),
+                if x_resp.hovered() {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                },
+            );
+            if x_resp.clicked() {
+                self.query.clear();
+                self.selected_index = 0;
+                focus_edit_now = true;
+            }
+            text_max_x = x_rect.min.x - 3.0;
+        }
 
-                        // 2. Tombol hapus cepat `×` (muncul hanya saat ada teks)
-                        if !self.query.is_empty()
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(icons::X).size(11.0).color(p.text_secondary),
-                                    )
-                                    .frame(false)
-                                    .min_size(Vec2::splat(16.0)),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            self.query.clear();
-                            self.selected_index = 0;
-                            focus_edit_now = true;
-                        }
+        // 3. Kotak ketik teks bersih sejajar tepat di tengah vertikal pill
+        let input_h = 16.0;
+        let input_rect = Rect::from_min_max(
+            Pos2::new(pill_rect.min.x + 12.0, pill_rect.center().y - input_h * 0.5),
+            Pos2::new(
+                text_max_x.max(pill_rect.min.x + 60.0),
+                pill_rect.center().y + input_h * 0.5,
+            ),
+        );
+        let mut input_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(input_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        input_ui.spacing_mut().interact_size.y = input_h;
+        let edit_resp = input_ui.add_sized(
+            input_rect.size(),
+            egui::TextEdit::singleline(&mut self.query)
+                .id(edit_id)
+                .frame(egui::Frame::NONE)
+                .font(FontId::proportional(12.0))
+                .text_color(p.text_primary)
+                .align(Align2::LEFT_CENTER)
+                .hint_text(
+                    RichText::new(tr("search.placeholder"))
+                        .size(11.5)
+                        .color(p.text_muted),
+                ),
+        );
 
-                        // 3. Lingkaran tombol putih bersih + ikon kaca pembesar gelap (persis referensi!)
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let circle_d = 20.0;
-                            let (c_rect, c_resp) =
-                                ui.allocate_exact_size(Vec2::splat(circle_d), Sense::click());
-                            let hovered = c_resp.hovered();
-                            let circle_fill = if is_light {
-                                if hovered {
-                                    p.accent_amber
-                                } else {
-                                    Color32::from_rgb(38, 38, 38)
-                                }
-                            } else if hovered {
-                                Color32::from_rgb(255, 246, 224)
-                            } else {
-                                Color32::WHITE
-                            };
-                            let icon_col = if is_light {
-                                Color32::WHITE
-                            } else {
-                                Color32::from_rgb(30, 30, 30)
-                            };
-
-                            let painter = ui.painter();
-                            // Bayangan tepi halus di bawah lingkaran putih (seperti referensi)
-                            painter.circle_filled(
-                                c_rect.center() + Vec2::new(0.0, 0.8),
-                                circle_d * 0.5,
-                                Color32::from_black_alpha(if is_light { 35 } else { 80 }),
-                            );
-                            painter.circle_filled(c_rect.center(), circle_d * 0.5, circle_fill);
-                            painter.text(
-                                c_rect.center(),
-                                Align2::CENTER_CENTER,
-                                icons::MAGNIFYING_GLASS,
-                                FontId::proportional(11.5),
-                                icon_col,
-                            );
-
-                            let c_resp = c_resp
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text(format!(
-                                    "{} ({})",
-                                    tr("search.placeholder"),
-                                    ShortcutAction::GlobalSearch.label()
-                                ));
-                            if c_resp.clicked() {
-                                search_circle_clicked = true;
-                            }
-                        });
-                    },
-                );
-            });
+        if self.focus_requested {
+            edit_resp.request_focus();
+            self.focus_requested = false;
+            self.open = true;
+        }
+        if edit_resp.clicked() || edit_resp.gained_focus() {
+            self.open = true;
+        }
+        if edit_resp.changed() {
+            self.open = true;
+            self.selected_index = 0;
+        }
 
         if focus_edit_now {
             ui.ctx().memory_mut(|m| m.request_focus(edit_id));
         }
-
-        let pill_rect = frame_resp.response.rect;
 
         // Klik lingkaran kaca pembesar: jika dropdown belum terbuka -> fokus & buka;
         // jika sudah terbuka dan ada teks -> langsung jalankan hasil teratas!
@@ -302,25 +319,19 @@ impl GlobalSearchBox {
                 .min(screen_rect.max.x - drop_w - 8.0);
             let drop_pos = Pos2::new(drop_x, pill_rect.max.y + 6.0);
 
-            let drop_fill = if is_light {
-                Color32::from_rgba_unmultiplied(252, 253, 255, 250)
-            } else {
-                Color32::from_rgba_unmultiplied(22, 24, 30, 250)
-            };
-
             let area_resp = egui::Area::new(egui::Id::unique("global_search_dropdown"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(drop_pos)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::NONE
-                        .fill(drop_fill)
+                        .fill(p.bg_card)
                         .stroke(Stroke::new(1.0, p.border_strong))
-                        .corner_radius(CornerRadius::same(12))
+                        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
                         .shadow(egui::epaint::Shadow {
-                            offset: [0, 8],
-                            blur: 24,
-                            spread: 2,
-                            color: Color32::from_black_alpha(if is_light { 48 } else { 165 }),
+                            offset: [0, 6],
+                            blur: 18,
+                            spread: 1,
+                            color: Color32::from_black_alpha(if is_light { 42 } else { 150 }),
                         })
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
@@ -367,13 +378,13 @@ impl GlobalSearchBox {
                                             let painter = ui.painter();
                                             painter.rect_filled(
                                                 row_rect,
-                                                CornerRadius::same(7),
+                                                CornerRadius::same(theme::CONTROL_RADIUS),
                                                 fill,
                                             );
                                             if stroke != Stroke::NONE {
                                                 painter.rect_stroke(
                                                     row_rect,
-                                                    CornerRadius::same(7),
+                                                    CornerRadius::same(theme::CONTROL_RADIUS),
                                                     stroke,
                                                     egui::StrokeKind::Inside,
                                                 );
@@ -669,6 +680,17 @@ pub fn build_search_catalog(ctx: SearchContext) -> Vec<SearchEntry> {
             enabled: ctx.has_doc,
             requires_doc: true,
             event: PanelEvent::OpenPolaroidAddDialog,
+        },
+        SearchEntry {
+            title: tr("layer.ctx.blending_options"),
+            category: cat_object.clone(),
+            aliases: "blending options layer style fx stroke garis tepi drop shadow bayangan outer glow pendar color overlay corner radius sudut membulat opacity",
+            icon: icons::SLIDERS_HORIZONTAL,
+            tint: p.accent_amber,
+            shortcut: None,
+            enabled: ctx.has_doc && ctx.has_selection,
+            requires_doc: true,
+            event: PanelEvent::OpenBlendingOptionsSelected,
         },
         SearchEntry {
             title: tr("menu.tools.color_picker"),

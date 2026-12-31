@@ -3,6 +3,7 @@ pub mod color;
 pub mod command;
 pub mod crop;
 pub mod document;
+pub mod effects;
 pub mod file_assoc;
 pub mod i18n;
 pub mod image_asset;
