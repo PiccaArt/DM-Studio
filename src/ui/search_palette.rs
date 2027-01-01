@@ -1181,6 +1181,17 @@ pub fn build_search_catalog(ctx: SearchContext) -> Vec<SearchEntry> {
             event: PanelEvent::OpenWelcomeTab(WelcomeTab::WhatsNew),
         },
         SearchEntry {
+            title: tr("menu.help.check_updates"),
+            category: cat_help.clone(),
+            aliases: "update pembaruan cek versi baru check for updates github release upgrade",
+            icon: icons::ARROWS_CLOCKWISE,
+            tint: p.icon_sky,
+            shortcut: None,
+            enabled: true,
+            requires_doc: false,
+            event: PanelEvent::CheckForUpdates,
+        },
+        SearchEntry {
             title: tr("menu.help.about"),
             category: cat_help,
             aliases: "about tentang dm studio info versi version developer diamond inti solusindo",

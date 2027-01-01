@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, Pos2, RichText, Stroke, TextureHandle,
@@ -37,6 +38,10 @@ use crate::core::project::{
 use crate::core::recent::{RecentStore, ThemeMode};
 use crate::core::text::{TextLayerData, estimate_text_box_mm};
 use crate::core::units::{current_display_unit, set_display_unit};
+use crate::core::updater::{
+    CURRENT_VERSION, CheckOutcome, InstallMode, UpdateEvent, UpdateManager, detect_install_mode,
+    launch_update_and_relaunch, open_url_in_browser,
+};
 use crate::ui::about_dialog::AboutDialog;
 use crate::ui::asset_editor_view::{AssetEditorResult, AssetEditorTab, AssetEditorView};
 use crate::ui::auto_layout_dialog::{AutoLayoutDialog, AutoLayoutDialogResult};
@@ -74,6 +79,7 @@ use crate::ui::theme_transition::ThemeTransition;
 use crate::ui::tool_options_bar::show_tool_options_bar;
 use crate::ui::toolbar::{Tool, ToolbarContext, ToolbarEvent, show_toolbar_contents};
 use crate::ui::transform_panel::{TransformPanelEvent, TransformPanelState};
+use crate::ui::update_dialog::{UpdateDialog, UpdateDialogAction, UpdateDialogState};
 use crate::ui::welcome_screen::{StudioTemplateId, WelcomeEvent, WelcomeScreen};
 use crate::ui::workspace::{
     DockSide, PanelHeaderAction, PanelId, PanelPlacement, WorkspaceLayout, clamp_floating_pos,
@@ -389,6 +395,11 @@ pub struct DmStudioApp {
     photo_assets_panel: PhotoAssetsPanel,
     asset_editor: AssetEditorView,
     about_dialog: AboutDialog,
+    updater: UpdateManager,
+    update_dialog: UpdateDialog,
+    install_mode: InstallMode,
+    startup_update_checked: bool,
+    app_started_at: Instant,
     export_pdf_dialog: ExportPdfDialog,
     print_preview_dialog: PrintPreviewDialog,
     welcome_screen: WelcomeScreen,
@@ -486,6 +497,11 @@ impl DmStudioApp {
             photo_assets_panel: PhotoAssetsPanel::default(),
             asset_editor: AssetEditorView::default(),
             about_dialog: AboutDialog::default(),
+            updater: UpdateManager::new(),
+            update_dialog: UpdateDialog::default(),
+            install_mode: detect_install_mode(),
+            startup_update_checked: false,
+            app_started_at: Instant::now(),
             export_pdf_dialog: ExportPdfDialog::default(),
             print_preview_dialog: PrintPreviewDialog::default(),
             welcome_screen: WelcomeScreen::default(),
@@ -3059,6 +3075,9 @@ impl DmStudioApp {
             PanelEvent::OpenAboutDialog => {
                 self.about_dialog.show_dialog();
             }
+            PanelEvent::CheckForUpdates => {
+                self.open_update_dialog_and_check();
+            }
             PanelEvent::ResetWorkspace => {
                 self.workspace.reset_default();
                 self.set_info(tr("msg.workspace.reset"));
@@ -3840,6 +3859,7 @@ impl eframe::App for DmStudioApp {
             || self.blending_dialog.open
             || self.color_picker_dialog.open
             || self.about_dialog.open
+            || self.update_dialog.open
             || self.export_pdf_dialog.open
             || self.print_preview_dialog.is_open()
             || self.asset_editor.is_open()
@@ -3995,6 +4015,8 @@ impl eframe::App for DmStudioApp {
 
         // 4) Status Bar Bawah (Footer diperbesar agar lebih lega dan terbaca jelas)
         const STATUS_BAR_HEIGHT: f32 = 30.0;
+        let available_update_ver = self.update_dialog.available_version_label();
+        let mut status_update_clicked = false;
         egui::Panel::bottom("bottom_status_bar")
             .exact_size(STATUS_BAR_HEIGHT)
             .frame(
@@ -4005,7 +4027,7 @@ impl eframe::App for DmStudioApp {
             )
             .show(ui, |ui| {
                 let active_tab = self.active_tab_ref();
-                show_status_bar(
+                status_update_clicked = show_status_bar(
                     ui,
                     active_tab.map(|t| &t.document),
                     active_tab.map(|t| &t.canvas),
@@ -4020,8 +4042,12 @@ impl eframe::App for DmStudioApp {
                     self.printer.is_printing(),
                     self.project_io.is_busy(),
                     self.status_message.as_ref(),
+                    available_update_ver.as_deref(),
                 );
             });
+        if status_update_clicked {
+            self.open_update_dialog_and_check();
+        }
 
         // Hitung batas ruang kerja (di bawah bar atas, di atas status bar) untuk Dock/Undock
         let screen_rect = ctx.content_rect();
@@ -4048,18 +4074,24 @@ impl eframe::App for DmStudioApp {
                     .stroke(Stroke::new(1.0, theme::border_subtle()))
                     .inner_margin(egui::Margin::ZERO),
             );
+            let reset_left_width = !toolbox_only && self.workspace.reset_left_dock_width;
             if toolbox_only {
                 left_panel = left_panel
                     .resizable(false)
                     .exact_size(self.workspace.toolbox_dock_width());
+            } else if reset_left_width {
+                self.workspace.reset_left_dock_width = false;
+                left_panel = left_panel
+                    .resizable(false)
+                    .exact_size(self.workspace.left_dock_width);
             } else {
                 left_panel = left_panel
                     .resizable(true)
-                    .default_size(285.0)
-                    .min_size(220.0)
-                    .max_size(400.0);
+                    .default_size(self.workspace.left_dock_width)
+                    .min_size(WorkspaceLayout::DOCK_MIN_WIDTH)
+                    .max_size(WorkspaceLayout::DOCK_MAX_WIDTH);
             }
-            left_panel.show(ui, |ui| {
+            let left_resp = left_panel.show(ui, |ui| {
                 self.render_docked_column(
                     ui,
                     DockSide::Left,
@@ -4068,6 +4100,15 @@ impl eframe::App for DmStudioApp {
                     &ctx,
                 );
             });
+            if !toolbox_only && !reset_left_width {
+                let actual_w = left_resp.response.rect.width();
+                if actual_w.is_finite() && actual_w >= WorkspaceLayout::DOCK_MIN_WIDTH - 1.0 {
+                    self.workspace.left_dock_width = actual_w.clamp(
+                        WorkspaceLayout::DOCK_MIN_WIDTH,
+                        WorkspaceLayout::DOCK_MAX_WIDTH,
+                    );
+                }
+            }
         }
 
         // 6) Sisi Kanan (Pro Docker Rail + Panel Kanan):
@@ -4112,18 +4153,24 @@ impl eframe::App for DmStudioApp {
                         .stroke(Stroke::new(1.0, theme::border_subtle()))
                         .inner_margin(egui::Margin::ZERO),
                 );
+                let reset_right_width = !toolbox_only && self.workspace.reset_right_dock_width;
                 if toolbox_only {
                     right_panel = right_panel
                         .resizable(false)
                         .exact_size(self.workspace.toolbox_dock_width());
+                } else if reset_right_width {
+                    self.workspace.reset_right_dock_width = false;
+                    right_panel = right_panel
+                        .resizable(false)
+                        .exact_size(self.workspace.right_dock_width);
                 } else {
                     right_panel = right_panel
                         .resizable(true)
-                        .default_size(270.0)
-                        .min_size(210.0)
-                        .max_size(400.0);
+                        .default_size(self.workspace.right_dock_width)
+                        .min_size(WorkspaceLayout::DOCK_MIN_WIDTH)
+                        .max_size(WorkspaceLayout::DOCK_MAX_WIDTH);
                 }
-                right_panel.show(ui, |ui| {
+                let right_resp = right_panel.show(ui, |ui| {
                     self.render_docked_column(
                         ui,
                         DockSide::Right,
@@ -4132,6 +4179,15 @@ impl eframe::App for DmStudioApp {
                         &ctx,
                     );
                 });
+                if !toolbox_only && !reset_right_width {
+                    let actual_w = right_resp.response.rect.width();
+                    if actual_w.is_finite() && actual_w >= WorkspaceLayout::DOCK_MIN_WIDTH - 1.0 {
+                        self.workspace.right_dock_width = actual_w.clamp(
+                            WorkspaceLayout::DOCK_MIN_WIDTH,
+                            WorkspaceLayout::DOCK_MAX_WIDTH,
+                        );
+                    }
+                }
             }
         }
 
@@ -4231,7 +4287,7 @@ impl eframe::App for DmStudioApp {
             self.recent_store.display_unit = active_unit;
             prefs_dirty = true;
         }
-        if self.workspace.dragging.is_none() {
+        if self.workspace.dragging.is_none() && !ctx.input(|i| i.pointer.primary_down()) {
             let snapshot = self.workspace.to_saved();
             if self.recent_store.workspace_layout.as_ref() != Some(&snapshot) {
                 self.recent_store.workspace_layout = Some(snapshot);
@@ -4807,8 +4863,22 @@ impl eframe::App for DmStudioApp {
             }
         }
 
-        // 13) Dialog Tentang DM Studio (v5.0.1)
-        self.about_dialog.show(&ctx, self.app_logo_texture.as_ref());
+        // 13) Dialog Tentang DM Studio
+        if self.about_dialog.show(&ctx, self.app_logo_texture.as_ref()) {
+            self.open_update_dialog_and_check();
+        }
+
+        // 13a) Pemeriksaan & Dialog Pembaruan Otomatis (GitHub Releases)
+        self.poll_updater_events(&ctx);
+        let has_unsaved_docs = self.tabs.iter().any(|t| t.commands.is_dirty());
+        let update_action = self.update_dialog.show(
+            &ctx,
+            self.install_mode,
+            self.updater.download_progress(),
+            self.recent_store.auto_check_updates,
+            has_unsaved_docs,
+        );
+        self.handle_update_dialog_action(update_action, &ctx);
 
         // 13b) Dialog Guideline Baru (ketik posisi manual ala Photoshop)
         if let Some(doc_ref) = self.active_tab_ref().map(|t| t.document.clone()) {
@@ -4844,6 +4914,14 @@ impl eframe::App for DmStudioApp {
 
         // 15) Lapisan Animasi Transisi Tema Mengelupas (60 FPS GPU Peel Reveal)
         self.theme_transition.paint_overlay(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        let snapshot = self.workspace.to_saved();
+        if self.recent_store.workspace_layout.as_ref() != Some(&snapshot) {
+            self.recent_store.workspace_layout = Some(snapshot);
+            self.recent_store.save_default();
+        }
     }
 }
 
@@ -4942,6 +5020,141 @@ impl DmStudioApp {
             let _ = tab
                 .commands
                 .execute(&mut tab.document, DocumentCommand::SetCutMarks(cm));
+        }
+    }
+
+    fn open_update_dialog_and_check(&mut self) {
+        self.update_dialog.show_dialog();
+        let should_check = matches!(
+            self.update_dialog.state,
+            UpdateDialogState::Idle
+                | UpdateDialogState::UpToDate { .. }
+                | UpdateDialogState::Error(_)
+        );
+        if should_check {
+            self.update_dialog.state = UpdateDialogState::Checking;
+            self.updater.start_check(false);
+        }
+    }
+
+    fn poll_updater_events(&mut self, ctx: &egui::Context) {
+        // Cek pembaruan diam-diam 2,5 detik setelah aplikasi dibuka (jika diaktifkan)
+        if !self.startup_update_checked && self.recent_store.auto_check_updates {
+            if self.app_started_at.elapsed() >= Duration::from_millis(2500) {
+                self.startup_update_checked = true;
+                self.updater.start_check(true);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+
+        if self.updater.is_checking() || self.updater.is_downloading() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        while let Some(ev) = self.updater.poll() {
+            match ev {
+                UpdateEvent::CheckFinished { silent, result } => match result {
+                    Ok(CheckOutcome::UpdateAvailable {
+                        current_version,
+                        release,
+                    }) => {
+                        self.update_dialog.state = UpdateDialogState::Available {
+                            current_version,
+                            release,
+                        };
+                    }
+                    Ok(CheckOutcome::UpToDate {
+                        current_version,
+                        latest_version,
+                    }) => {
+                        if !silent || self.update_dialog.open {
+                            self.update_dialog.state = UpdateDialogState::UpToDate {
+                                current_version,
+                                latest_version,
+                            };
+                        }
+                    }
+                    Err(err_msg) => {
+                        if !silent || self.update_dialog.open {
+                            self.update_dialog.state = UpdateDialogState::Error(err_msg);
+                        }
+                    }
+                },
+                UpdateEvent::DownloadFinished(Ok(downloaded)) => {
+                    if let UpdateDialogState::Downloading { release } =
+                        std::mem::take(&mut self.update_dialog.state)
+                    {
+                        self.update_dialog.state = UpdateDialogState::ReadyToInstall {
+                            release,
+                            downloaded,
+                        };
+                        self.update_dialog.show_dialog();
+                    }
+                }
+                UpdateEvent::DownloadFinished(Err(err_msg)) => {
+                    self.update_dialog.state = UpdateDialogState::Error(err_msg);
+                }
+                UpdateEvent::DownloadCancelled => {
+                    if let UpdateDialogState::Downloading { release } =
+                        std::mem::take(&mut self.update_dialog.state)
+                    {
+                        self.update_dialog.state = UpdateDialogState::Available {
+                            current_version: CURRENT_VERSION.to_owned(),
+                            release,
+                        };
+                    }
+                    self.set_info(tr("msg.update.cancelled"));
+                }
+            }
+        }
+    }
+
+    fn handle_update_dialog_action(&mut self, action: UpdateDialogAction, ctx: &egui::Context) {
+        match action {
+            UpdateDialogAction::None => {}
+            UpdateDialogAction::CheckNow => {
+                self.update_dialog.state = UpdateDialogState::Checking;
+                self.updater.start_check(false);
+            }
+            UpdateDialogAction::StartDownload(release) => {
+                match self
+                    .updater
+                    .start_download((*release).clone(), self.install_mode)
+                {
+                    Ok(()) => {
+                        self.update_dialog.state = UpdateDialogState::Downloading { release };
+                    }
+                    Err(err) => {
+                        self.update_dialog.state = UpdateDialogState::Error(err);
+                    }
+                }
+            }
+            UpdateDialogAction::CancelDownload => {
+                self.updater.cancel_download();
+            }
+            UpdateDialogAction::InstallAndRestart(downloaded) => {
+                match launch_update_and_relaunch(&downloaded) {
+                    Ok(()) => {
+                        let snapshot = self.workspace.to_saved();
+                        self.recent_store.workspace_layout = Some(snapshot);
+                        self.recent_store.save_default();
+                        self.set_info(tr("msg.update.launching"));
+                        self.allow_close_once = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    Err(err) => {
+                        self.update_dialog.state = UpdateDialogState::Error(err);
+                    }
+                }
+            }
+            UpdateDialogAction::OpenUrl(url) => {
+                open_url_in_browser(&url);
+            }
+            UpdateDialogAction::SetAutoCheck(enabled) => {
+                self.recent_store.auto_check_updates = enabled;
+                self.recent_store.save_default();
+            }
         }
     }
 }

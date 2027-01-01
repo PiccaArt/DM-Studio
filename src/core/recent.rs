@@ -122,6 +122,12 @@ pub struct SavedPanelState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedWorkspaceLayout {
     pub toolbar_two_columns: bool,
+    /// Lebar tersimpan sidebar Dock Kiri dalam piksel (opsional, kompatibel mundur).
+    #[serde(default)]
+    pub left_dock_width: Option<i32>,
+    /// Lebar tersimpan sidebar Dock Kanan dalam piksel (opsional, kompatibel mundur).
+    #[serde(default)]
+    pub right_dock_width: Option<i32>,
     pub panels: Vec<SavedPanelState>,
 }
 
@@ -132,6 +138,9 @@ pub struct RecentStore {
     /// Jika `false` (di-uncek pengguna), aplikasi langsung terbuka tanpa Welcome Screen.
     #[serde(default = "default_true")]
     pub show_welcome_on_startup: bool,
+    /// Jika `true`, aplikasi memeriksa pembaruan GitHub Releases secara diam-diam saat dibuka.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     /// Bahasa antarmuka aktif (`ID`, `EN`, `KR`, `CHN`).
     #[serde(default)]
     pub language: Language,
@@ -152,6 +161,7 @@ impl Default for RecentStore {
     fn default() -> Self {
         Self {
             show_welcome_on_startup: true,
+            auto_check_updates: true,
             language: Language::Id,
             theme_mode: ThemeMode::Dark,
             display_unit: DisplayUnit::Mm,
@@ -402,6 +412,8 @@ mod tests {
         let tmp = std::env::temp_dir().join("dm_studio_test_recent_store.json");
         let saved_ws = SavedWorkspaceLayout {
             toolbar_two_columns: false,
+            left_dock_width: Some(224),
+            right_dock_width: Some(252),
             panels: vec![SavedPanelState {
                 id: "transformations".to_owned(),
                 visible: true,
@@ -417,6 +429,7 @@ mod tests {
         };
         let mut store = RecentStore {
             show_welcome_on_startup: false,
+            auto_check_updates: false,
             language: Language::En,
             theme_mode: ThemeMode::Light,
             display_unit: DisplayUnit::Cm,

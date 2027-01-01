@@ -162,6 +162,7 @@ pub enum PanelEvent {
     OpenNewGuideDialog,
     ClearAllGuides,
     OpenAboutDialog,
+    CheckForUpdates,
     ResetWorkspace,
     Quit,
 }
@@ -1245,6 +1246,15 @@ pub fn show_menu_bar(
                 event = PanelEvent::OpenWelcomeTab(WelcomeTab::WhatsNew);
             }
             ui.separator();
+            if menu_item(
+                ui,
+                icons::ARROWS_CLOCKWISE,
+                &tr("menu.help.check_updates"),
+                None,
+                true,
+            ) {
+                event = PanelEvent::CheckForUpdates;
+            }
             if menu_item(ui, icons::INFO, &tr("menu.help.about"), None, true) {
                 event = PanelEvent::OpenAboutDialog;
             }
@@ -2562,8 +2572,10 @@ pub fn show_status_bar(
     printing_busy: bool,
     project_io_busy: bool,
     status_message: Option<&(String, bool)>,
-) {
+    available_update: Option<&str>,
+) -> bool {
     const FOOTER_FONT_SIZE: f32 = 11.5;
+    let mut update_badge_clicked = false;
 
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -2713,6 +2725,36 @@ pub fn show_status_bar(
                     );
                 }
             }
+
+            if let Some(new_ver) = available_update {
+                if canvas.is_some() {
+                    ui.separator();
+                }
+                let p = theme::palette();
+                let badge = egui::Button::new(
+                    RichText::new(format!(
+                        "{}  {} {new_ver}",
+                        icons::ARROW_CIRCLE_DOWN,
+                        tr("update.status_badge")
+                    ))
+                    .size(11.0)
+                    .strong()
+                    .color(p.accent_amber),
+                )
+                .fill(p.accent_amber_soft)
+                .stroke(egui::Stroke::new(1.0, p.accent_amber_border))
+                .corner_radius(egui::CornerRadius::same(theme::CONTROL_RADIUS))
+                .min_size(Vec2::new(0.0, 20.0));
+                if ui
+                    .add(badge)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    update_badge_clicked = true;
+                }
+            }
         });
     });
+
+    update_badge_clicked
 }

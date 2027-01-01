@@ -1,6 +1,6 @@
 [package]
 name = "dm_studio"
-version = "5.0.6"
+version = "5.0.6-rc-1"
 edition = "2024"
 description = "DM Studio - Aplikasi desktop Windows untuk menata dan mencetak foto"
 authors = ["PT. Diamond Inti Solusindo <semarang@diamondintisolution.local>"]
@@ -37,6 +37,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Printing",
+    "Win32_Networking_WinHttp",
     "Win32_Storage_Xps",
     "Win32_System_Registry",
     "Win32_UI_Shell",

@@ -5,7 +5,7 @@
 ; =============================================================================
 
 #ifndef MyAppVersion
-  #define MyAppVersion "5.0.6"
+  #define MyAppVersion "5.0.6-rc-1"
 #endif
 
 #define MyAppName "DM Studio"

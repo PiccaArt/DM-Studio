@@ -23,5 +23,6 @@ pub mod theme_transition;
 pub mod tool_options_bar;
 pub mod toolbar;
 pub mod transform_panel;
+pub mod update_dialog;
 pub mod welcome_screen;
 pub mod workspace;

@@ -144,7 +144,7 @@ impl PanelId {
             Self::Transformations => Vec2::new(286.0, 320.0),
             Self::DocumentBox => Vec2::new(280.0, 230.0),
             Self::LayerBox => Vec2::new(280.0, 390.0),
-            Self::PhotoAssets => Vec2::new(286.0, 430.0),
+            Self::PhotoAssets => Vec2::new(228.0, 420.0),
             Self::AutoLayout => Vec2::new(286.0, 380.0),
         }
     }
@@ -157,7 +157,7 @@ impl PanelId {
             Self::Transformations => Vec2::new(235.0, 260.0),
             Self::DocumentBox => Vec2::new(230.0, 160.0),
             Self::LayerBox => Vec2::new(235.0, 210.0),
-            Self::PhotoAssets => Vec2::new(240.0, 240.0),
+            Self::PhotoAssets => Vec2::new(210.0, 240.0),
             Self::AutoLayout => Vec2::new(230.0, 260.0),
         }
     }
@@ -218,6 +218,14 @@ pub struct WorkspaceLayout {
     pub panels: [PanelState; 7],
     /// Mode tampilan Kotak Alat (bawaan: 2 kolom rapi seperti referensi `TOOLS`, bisa ubah ke 1 kolom).
     pub toolbar_two_columns: bool,
+    /// Lebar tersimpan sidebar Dock Kiri (dipakai saat bukan mode Kotak Alat ringkas).
+    pub left_dock_width: f32,
+    /// Lebar tersimpan sidebar Dock Kanan (dipakai saat bukan mode Kotak Alat ringkas).
+    pub right_dock_width: f32,
+    /// Penanda 1 frame agar lebar sidebar Dock Kiri kembali ke bawaan setelah Reset Tata Letak.
+    pub reset_left_dock_width: bool,
+    /// Penanda 1 frame agar lebar sidebar Dock Kanan kembali ke bawaan setelah Reset Tata Letak.
+    pub reset_right_dock_width: bool,
     pub dragging: Option<DraggingPanel>,
     /// Urutan Z panel melayang (paling akhir = paling depan).
     floating_z_order: Vec<PanelId>,
@@ -299,6 +307,10 @@ impl Default for WorkspaceLayout {
                 },
             ],
             toolbar_two_columns: true,
+            left_dock_width: Self::DEFAULT_LEFT_DOCK_WIDTH,
+            right_dock_width: Self::DEFAULT_RIGHT_DOCK_WIDTH,
+            reset_left_dock_width: false,
+            reset_right_dock_width: false,
             dragging: None,
             floating_z_order: vec![
                 PanelId::Toolbox,
@@ -314,9 +326,20 @@ impl Default for WorkspaceLayout {
 }
 
 impl WorkspaceLayout {
+    /// Lebar minimum sidebar Dock Kiri/Kanan (tetap muat Search + Impor & baris Qty + Auto-Fill).
+    pub const DOCK_MIN_WIDTH: f32 = 210.0;
+    /// Lebar maksimum sidebar Dock Kiri/Kanan.
+    pub const DOCK_MAX_WIDTH: f32 = 420.0;
+    /// Lebar bawaan sidebar Dock Kiri (ringkas & proporsional seperti panel Foto & Aset).
+    pub const DEFAULT_LEFT_DOCK_WIDTH: f32 = 224.0;
+    /// Lebar bawaan sidebar Dock Kanan (ringkas & lega untuk panel Layer/Transform/Foto).
+    pub const DEFAULT_RIGHT_DOCK_WIDTH: f32 = 248.0;
+
     /// Mengembalikan seluruh panel ke tata letak bawaan.
     pub fn reset_default(&mut self) {
         *self = Self::default();
+        self.reset_left_dock_width = true;
+        self.reset_right_dock_width = true;
     }
 
     /// Mengonversi tata letak workspace saat ini menjadi struktur JSON yang bisa disimpan permanen.
@@ -353,6 +376,8 @@ impl WorkspaceLayout {
             .collect();
         SavedWorkspaceLayout {
             toolbar_two_columns: self.toolbar_two_columns,
+            left_dock_width: Some(self.left_dock_width.round() as i32),
+            right_dock_width: Some(self.right_dock_width.round() as i32),
             panels,
         }
     }
@@ -364,8 +389,15 @@ impl WorkspaceLayout {
             SavedDockSide::Left => DockSide::Left,
             SavedDockSide::Right => DockSide::Right,
         };
+        let clamp_dock_w = |saved_w: Option<i32>, default_w: f32| {
+            saved_w.map_or(default_w, |w| {
+                (w as f32).clamp(Self::DOCK_MIN_WIDTH, Self::DOCK_MAX_WIDTH)
+            })
+        };
         let mut layout = Self {
             toolbar_two_columns: saved.toolbar_two_columns,
+            left_dock_width: clamp_dock_w(saved.left_dock_width, Self::DEFAULT_LEFT_DOCK_WIDTH),
+            right_dock_width: clamp_dock_w(saved.right_dock_width, Self::DEFAULT_RIGHT_DOCK_WIDTH),
             ..Self::default()
         };
         for entry in &saved.panels {
@@ -1366,5 +1398,54 @@ mod tests {
         assert!(layout.state(PanelId::Toolbox).visible);
         assert!(!layout.state(PanelId::Toolbox).collapsed);
         assert!(layout.is_expanded_toolbox_only(DockSide::Right));
+    }
+
+    #[test]
+    fn dock_sidebar_width_persists_and_clamps_across_restart() {
+        let mut layout = WorkspaceLayout::default();
+        assert_eq!(
+            layout.left_dock_width,
+            WorkspaceLayout::DEFAULT_LEFT_DOCK_WIDTH
+        );
+        assert_eq!(
+            layout.right_dock_width,
+            WorkspaceLayout::DEFAULT_RIGHT_DOCK_WIDTH
+        );
+
+        layout.left_dock_width = 218.4;
+        layout.right_dock_width = 312.6;
+        let saved = layout.to_saved();
+        assert_eq!(saved.left_dock_width, Some(218));
+        assert_eq!(saved.right_dock_width, Some(313));
+
+        let restored = WorkspaceLayout::from_saved(&saved);
+        assert_eq!(restored.left_dock_width, 218.0);
+        assert_eq!(restored.right_dock_width, 313.0);
+
+        // File JSON lama (tanpa lebar dock) tetap memakai lebar bawaan yang ringkas
+        let legacy = SavedWorkspaceLayout {
+            left_dock_width: None,
+            right_dock_width: None,
+            ..saved.clone()
+        };
+        let from_legacy = WorkspaceLayout::from_saved(&legacy);
+        assert_eq!(
+            from_legacy.left_dock_width,
+            WorkspaceLayout::DEFAULT_LEFT_DOCK_WIDTH
+        );
+        assert_eq!(
+            from_legacy.right_dock_width,
+            WorkspaceLayout::DEFAULT_RIGHT_DOCK_WIDTH
+        );
+
+        // Nilai ekstrem dijepit aman ke rentang [DOCK_MIN_WIDTH, DOCK_MAX_WIDTH]
+        let extreme = SavedWorkspaceLayout {
+            left_dock_width: Some(50),
+            right_dock_width: Some(999),
+            ..saved
+        };
+        let clamped = WorkspaceLayout::from_saved(&extreme);
+        assert_eq!(clamped.left_dock_width, WorkspaceLayout::DOCK_MIN_WIDTH);
+        assert_eq!(clamped.right_dock_width, WorkspaceLayout::DOCK_MAX_WIDTH);
     }
 }

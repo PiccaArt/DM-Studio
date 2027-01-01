@@ -5,6 +5,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Stroke, Textur
 use egui_phosphor::regular as icons;
 
 use crate::core::i18n::tr;
+use crate::core::updater::CURRENT_VERSION;
 use crate::ui::shortcuts::{ShortcutAction, detect_modal_action};
 use crate::ui::theme;
 
@@ -21,10 +22,13 @@ impl AboutDialog {
     }
 
     /// Merender dialog Tentang DM Studio jika sedang terbuka.
-    pub fn show(&mut self, ctx: &egui::Context, app_logo: Option<&TextureHandle>) {
+    /// Mengembalikan `true` jika pengguna menekan tombol "Periksa Pembaruan".
+    pub fn show(&mut self, ctx: &egui::Context, app_logo: Option<&TextureHandle>) -> bool {
         if !self.open {
-            return;
+            return false;
         }
+        let mut check_updates_clicked = false;
+        let version_badge = format!("v{CURRENT_VERSION}");
 
         let modal_action = detect_modal_action(ctx);
         let mut close_requested = matches!(
@@ -83,7 +87,7 @@ impl AboutDialog {
                                         .strong()
                                         .color(theme::text_primary()),
                                 );
-                                theme::draw_tool_badge(ui, "v5.0.6");
+                                theme::draw_tool_badge(ui, &version_badge);
                             });
                             ui.label(
                                 RichText::new(tr("about.subtitle"))
@@ -112,7 +116,7 @@ impl AboutDialog {
                                 .num_columns(2)
                                 .spacing([14.0, 8.0])
                                 .show(ui, |ui| {
-                                    info_row(ui, &tr("about.version"), "v5.0.6");
+                                    info_row(ui, &tr("about.version"), &version_badge);
                                     info_row(
                                         ui,
                                         &tr("about.developer"),
@@ -142,18 +146,37 @@ impl AboutDialog {
                     ui.separator();
                     ui.add_space(2.0);
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.horizontal(|ui| {
                         if ui
-                            .add(theme::confirm_button(format!(
-                                "{}  {} ({})",
-                                icons::CHECK,
-                                tr("common.ok"),
-                                ShortcutAction::Confirm.label()
-                            )))
+                            .add(
+                                egui::Button::new(format!(
+                                    "{}  {}",
+                                    icons::ARROWS_CLOCKWISE,
+                                    tr("about.check_updates")
+                                ))
+                                .min_size(Vec2::new(0.0, theme::DIALOG_BTN_HEIGHT))
+                                .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
+                            check_updates_clicked = true;
                             close_requested = true;
                         }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(theme::confirm_button(format!(
+                                    "{}  {} ({})",
+                                    icons::CHECK,
+                                    tr("common.ok"),
+                                    ShortcutAction::Confirm.label()
+                                )))
+                                .clicked()
+                            {
+                                close_requested = true;
+                            }
+                        });
                     });
                 });
             });
@@ -161,6 +184,7 @@ impl AboutDialog {
         if !window_open || close_requested {
             self.open = false;
         }
+        check_updates_clicked
     }
 }
 
